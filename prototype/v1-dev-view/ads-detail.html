@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>广告详情 · 编辑 · RTB 实时竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="body"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+(function () {
+  const M = window.MOCK;
+  const params = new URLSearchParams(location.search);
+  let mode = params.get('mode') === 'create' ? 'create' : 'edit';   // create=POST / edit=PUT
+  let targetsMode = 'replace';       // 'keep' | 'clear' | 'replace'（FR-A10 三态）
+  let errs = [];
+  /* GET 返回的原始快照：P4 详情面板必须展示"后端返回了什么"，
+     而不是被表单 collect() 改写后的当前编辑态（否则 status=3 会被表单的 1/2 下拉吞成 null，
+     让评审误以为详情接口不返回 3） */
+  const FETCHED = JSON.parse(JSON.stringify(M.AD_DETAIL));
+  let targets = FETCHED.targets.slice();
+  /* 编辑态初值规范化：status=3 是系统状态（AdUpsertRequest 只接受 1/2），
+     若原样带进表单，下拉里没有 value=3 的 option ⇒ 浏览器回落选中第一项 ⇒
+     任何一次 collect() 都会把 status 变成 null，提交体随之变化（首屏与交互后不一致）。
+     正确语义：编辑表单<b>不表达</b> 3；不传 status ⇒ updateAd 的 <set> 跳过该列 ⇒ 库里仍是 3。 */
+  const fetchedStatus = FETCHED.ad.status;
+  let adv = Object.assign({}, FETCHED.ad);
+  if (adv.status === 3) adv.status = null;
+
+  RT.boot({
+    title: mode === 'create' ? '新建广告' : '广告详情 · 编辑',
+    crumb: [{ label: '投放管理' }, { label: '广告列表', href: 'ads.html' }, { label: mode === 'create' ? '新建' : '详情 #' + adv.id }],
+    subtitle: 'P3 + P4 · 左列表单字段与 @Valid 规则逐条对齐，右列是后端实况与陷阱',
+    state: 'done',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'partial', 'new'],
+    src: 'docs/requirements-v1-dev.md §5.1 FR-A1~A12 · §6.2 P3/P4 · 附录 B'
+  });
+
+  RT.onState(function (k) {
+    const b = document.getElementById('body');
+    if (k === 'loading') { b.innerHTML = loadingV(); return; }
+    if (k === 'empty')   { b.innerHTML = emptyV(); return; }
+    if (k === 'error')   { b.innerHTML = errorV(); return; }
+    if (k === 'perm')    { b.innerHTML = permV() + mainV(); return; }
+    let head = '';
+    if (k === 'partial') head = notePartial();
+    if (k === 'new')     head = noteNew();
+    b.innerHTML = head + mainV();
+    bind();
+  });
+
+  /* ================= 主体 ================= */
+  function mainV() {
+    return `<div class="grid lg:grid-cols-[minmax(0,1fr)_390px] gap-5 items-start">
+      <div class="min-w-0">
+        ${basicCard()}
+        ${targetsCard()}
+        ${payloadCard()}
+      </div>
+      <div class="min-w-0">
+        ${sideRules()}
+        ${sideDetail()}
+        ${sidePitfalls()}
+      </div>
+    </div>`;
+  }
+
+  /* ---------- 基础字段 ---------- */
+  function basicCard() {
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">① 广告本体</h2>
+        ${RT.api(mode === 'create' ? 'POST' : 'PUT', mode === 'create' ? '/admin/ad' : '/admin/ad/' + adv.id)} ${RT.tag('done')}
+        <span class="flex-1"></span>${RT.ev('AdUpsertRequest:27-76 · AdAdminService:48-125')}</div>
+      <div class="rt-card-bd">
+        <div class="grid md:grid-cols-2 gap-4">
+          ${f('advertiserId', '广告主 ID',
+            '<input class="rt-input mono" id="i-adv" type="number" value="' + (mode === 'create' ? (adv.advertiserId || '') : adv.advertiserId) + '"' + (mode === 'edit' ? ' disabled' : '') + '>',
+            mode === 'create'
+              ? '<span class="rt-req">*</span> 新建必填（DTO 未标 @NotNull，由 <b>service 层</b>拦 → 400「advertiserId 不能为空」）'
+              : '🔒 <b>编辑态禁用</b>：更新时该字段被忽略，广告归属不允许变更（AdUpsertRequest:24-25）',
+            'adv')}
+          ${f('title', '创意标题', '<input class="rt-input" id="i-title" value="' + RT.esc(adv.title) + '">',
+            '<span class="rt-req">*</span> @NotBlank · @Size(max=128)', 'title')}
+          ${f('creativeUrl', '素材地址', '<input class="rt-input mono" id="i-url" value="' + RT.esc(adv.creativeUrl) + '">',
+            '<span class="rt-req">*</span> @NotBlank · @Size(max=255) · 演示时前端用它渲染广告图', 'creativeUrl')}
+          ${f('categoryCode', '行业类目', '<select class="rt-select mono" id="i-cat">' +
+            M.SEED.CAT.map(function (c) { return '<option ' + (c === adv.categoryCode ? 'selected' : '') + '>' + c + '</option>'; }).join('') +
+            '</select>',
+            '<span class="rt-req">*</span> 参与检索过滤（<code class="mono">AND a.category_code=?</code>）· 与定向三元组绑定，见模拟台速查表', 'categoryCode')}
+          ${f('bid', '出价（元 / 次展示）', '<input class="rt-input mono" id="i-bid" value="' + adv.bid + '">',
+            '<span class="rt-req">*</span> ≥0.0001 · 整数≤6 位、小数≤4 位 · 对齐 DECIMAL(10,4)', 'bid')}
+          ${f('dailyBudget', '日预算（元）', '<input class="rt-input mono" id="i-budget" value="' + adv.dailyBudget + '">',
+            '<span class="rt-req">*</span> ≥1.00 · 整数≤10 位、小数≤2 位 · 对齐 DECIMAL(12,2)', 'dailyBudget')}
+          ${f('status', '投放状态', '<select class="rt-select" id="i-status">' +
+            '<option value="">— 不指定（新建默认 1 在投）—</option>' +
+            M.ENUMS.adStatus.filter(function (s) { return s.v !== 3; }).map(function (s) {
+              return '<option value="' + s.v + '"' + (s.v === adv.status ? ' selected' : '') + '>' + s.v + ' · ' + s.label + '</option>';
+            }).join('') + '</select>',
+            '只允许 1/2。<b>3（已耗尽）是系统状态</b>，前端不得提供该选项（AdUpsertRequest:59-65）' +
+            (fetchedStatus === 3 ? '<br><span class="rt-badge warn">库里现在是 3</span> 表单不表达它 ⇒ 不传 <code class="mono">status</code> ⇒ <code class="mono">&lt;set&gt;</code> 跳过该列 ⇒ <b>保存后仍是 3</b>（这正是"改状态不足以恢复投放"的根源，FR-A14）' : '')
+            , 'status')}
+        </div>
+        <div class="flex gap-2 mt-5 flex-wrap">
+          <button class="rt-btn primary" id="btn-submit">${mode === 'create' ? '＋ 创建广告' : '保存修改'}</button>
+          <button class="rt-btn" id="btn-validate">仅做前端校验预览</button>
+          <button class="rt-btn" id="btn-mode">${mode === 'create' ? '切到编辑态' : '切到新建态'}</button>
+          <a class="rt-btn" href="ads.html">返回列表</a>
+        </div>
+        <div id="err-box" class="mt-4"></div>
+      </div>
+    </section>`;
+  }
+  function f(id, label, input, hint, key) {
+    const err = errs.filter(function (e) { return e.k === key; })[0];
+    return `<div class="rt-field"><label>${label}${hint.indexOf('rt-req') >= 0 ? ' <span class="rt-req">*</span>' : ''}</label>
+      ${input.replace('class="rt-input', 'class="rt-input' + (err ? ' err' : '')).replace('class="rt-select', 'class="rt-select' + (err ? ' err' : '')).replace('id="i-' + key + '"', 'id="i-' + key + '" data-k="' + key + '"')}
+      <div class="rt-hint mt-1.5">${hint}${err ? '<span class="rt-badge err ml-1">✕ ' + RT.esc(err.m) + '</span>' : ''}</div></div>`;
+  }
+
+  /* ---------- 定向编辑器 ---------- */
+  function targetsCard() {
+    const cnt = targets.length;
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">② 定向条件 <span class="mono text-[12px] font-normal text-[#8a93b3]">targets</span></h2>
+        ${RT.tag(cnt ? 'done' : 'partial', cnt ? '同事务写入' : '无定向 = 死广告')}
+        <span class="flex-1"></span>${RT.ev('TargetItem:12-24 · AdAdminService:53-55,93-122')}</div>
+      <div class="rt-card-bd">
+        <div class="rt-alert err mb-4"><span>⚠</span><div><b>为什么新建时必须 ≥1 条定向</b>：
+          <code class="mono">findCandidates</code> 的候选靠 <code class="mono">JOIN ad_target</code> 求交出来，
+          一条没有任何定向条件的广告<b>永远 JOIN 不上</b> ⇒ 建完就检索不到、投不出去（"死广告"）。
+          后端在入口就拦：返回 400「新建广告必须至少带 1 条定向条件，否则该广告永远不会被检索命中」。</div></div>
+
+        <div class="rt-seg mb-4">
+          <button class="${targetsMode === 'keep' ? 'on' : ''}" data-tm="keep">targets = null（不动定向）</button>
+          <button class="${targetsMode === 'replace' ? 'on' : ''}" data-tm="replace">非空数组（全删重插）</button>
+          <button class="${targetsMode === 'clear' ? 'on' : ''}" data-tm="clear">[] 空数组（清空）</button>
+        </div>
+
+        ${targetsMode === 'keep' ? `<div class="rt-alert info mb-3"><span>ⓘ</span><div>
+          <b>PUT 语义</b>：<code class="mono">targets=null</code> ⇒ 后端跳过 <code class="mono">deleteTargetsByAdId</code> 与批量插入，
+          只 <code class="mono">UPDATE ad</code> 本体字段。适合"只改出价/预算"的场景。${RT.esc('AdAdminService:117-122')}</div></div>` : ''}
+        ${targetsMode === 'clear' ? `<div class="rt-alert err mb-3"><span>⚠</span><div>
+          <b>危险操作</b>：传空数组 ⇒ 定向被清空 ⇒ 该广告<b>彻底检索不到</b>，每次请求都会走兜底。
+          后端不做二次确认，<b>确认必须由前端弹</b>（提交时本原型会拦一次）。</div></div>` : ''}
+
+        <div class="rt-scroll-x"><table class="rt-tbl">
+          <thead><tr><th style="width:180px">dimType（定向维度）</th><th>dimValue（定向值）</th><th>检索是否生效</th><th style="width:64px">操作</th></tr></thead>
+          <tbody id="t-body">${targetsMode === 'keep'
+            ? `<tr><td colspan="4"><div class="rt-empty" style="padding:22px"><div class="text-[13px] font-semibold text-[#4a5378]">本次提交不修改定向</div>
+                <div class="text-[12px] mt-1">保留现有 ${targets.length} 条（<code class="mono">targets = null</code>）</div></div></td></tr>`
+            : targets.map(function (t, i) { return tRow(t, i); }).join('') +
+              (targets.length === 0 ? `<tr><td colspan="4"><div class="rt-empty" style="padding:20px">
+                <div class="text-[13px] font-semibold" style="color:#b3261e">0 条定向 ⇒ 新建会得到 400 / 编辑会让广告变死广告</div></div></td></tr>` : '')}</tbody>
+        </table></div>
+        <button class="rt-btn sm mt-3" id="btn-addrow">＋ 增加一条定向</button>
+        <div class="flex-1"></div>
+        <div class="rt-hint mt-3">写入方式：<code class="mono">batchInsertTargets</code> 一条 <code class="mono">INSERT ... VALUES (...),(...)</code>
+          多组值，单次网络往返；更新走<b>全删重插</b>而非增量 diff（避免增删改各写一套 SQL）。${RT.esc('AdMapper.xml:170-176 · AdAdminService:99-101')}</div>
+      </div>
+    </section>`;
+  }
+
+  function tRow(t, i) {
+    const d = M.ENUMS.dimType.filter(function (x) { return x.v === t.dimType; })[0];
+    const bad = !t.dimValue || t.dimValue.length > 64;
+    return `<tr>
+      <td><select class="rt-select" data-t="type" data-i="${i}">
+        ${M.ENUMS.dimType.map(function (x) { return '<option value="' + x.v + '"' + (x.v === t.dimType ? ' selected' : '') + '>' + x.v + ' · ' + x.label + '</option>'; }).join('')}
+      </select></td>
+      <td><input class="rt-input mono${bad ? ' err' : ''}" data-t="value" data-i="${i}" value="${RT.esc(t.dimValue)}" placeholder="如 110000 / 25-30 / male">
+        ${bad ? '<div class="rt-hint" style="color:#b3261e">不能为空且长度 ≤64（@NotBlank / @Size(max=64)）</div>' : ''}</td>
+      <td>${d.hit ? RT.badge('done', '生效 · JOIN ad_target dim_type=' + d.v) : RT.badge('partial', '仅落库，不参与检索')}${d.v === 4 ? '' : ''}
+        <div class="rt-hint mt-1">${RT.esc(d.note)}</div></td>
+      <td><button class="rt-btn sm danger" data-t="del" data-i="${i}">删</button></td></tr>`;
+  }
+
+  /* ---------- 请求体预览 ---------- */
+  function payloadCard() {
+    const body = buildBody();
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">③ 提交体预览（实时）</h2>${RT.tag('done')}
+        <span class="flex-1"></span>${RT.ev('与后端 DTO 字段名逐字对齐（camelCase）')}</div>
+      <div class="rt-card-bd">${RT.json(body)}
+        <div class="rt-hint mt-3">注意 <code class="mono">createdAt / updatedAt</code> <b>不出现在请求里</b> —— 由 DB
+          <code class="mono">DEFAULT CURRENT_TIMESTAMP</code> / <code class="mono">ON UPDATE</code> 维护；
+          <code class="mono">id</code> 由路径传入，也不在 body。</div></div>
+    </section>`;
+  }
+
+  function buildBody() {
+    const o = {
+      advertiserId: adv.advertiserId, title: adv.title, creativeUrl: adv.creativeUrl,
+      categoryCode: adv.categoryCode, bid: adv.bid, dailyBudget: adv.dailyBudget
+    };
+    if (adv.status !== null && adv.status !== undefined) o.status = adv.status;
+    if (targetsMode === 'keep') o.targets = null;
+    else o.targets = targets.map(function (t) { return { dimType: t.dimType, dimValue: t.dimValue }; });
+    return o;
+  }
+
+  /* ---------- 右栏 ---------- */
+  function sideRules() {
+    const rules = [
+      ['advertiserId', '新建必填 / 编辑忽略', '≥1', 'AdAdminService:50-52'],
+      ['title', '必填', '非空 · ≤128', 'AdUpsertRequest:34-36'],
+      ['creativeUrl', '必填', '非空 · ≤255', ':38-40'],
+      ['categoryCode', '必填', '非空 · ≤32', ':42-45'],
+      ['bid', '必填', '≥0.0001 · 6 整数位 4 小数位', ':47-51'],
+      ['dailyBudget', '必填', '≥1.00 · 10 整数位 2 小数位', ':53-57'],
+      ['status', '选填', '仅 1/2；3 为系统状态', ':59-65'],
+      ['targets', '新建 ≥1', 'dimType 1~6 · dimValue 非空 ≤64', 'TargetItem:15-23'],
+      ['id', '路径传入', '类型不匹配 → 400「参数 id 类型非法」', 'GlobalExceptionHandler:72-77']
+    ];
+    return RT.card('字段校验对照表（前端须与后端一致）', RT.ev('§6.2 P3 表单表格'),
+      `<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>字段</th><th>必填</th><th>规则</th></tr></thead><tbody>
+      ${rules.map(function (r) {
+        return `<tr><td class="mono font-semibold break-all" style="color:#1a4fd6">${r[0]}</td>
+          <td>${r[1].indexOf('忽略') >= 0 ? RT.badge('muted', r[1]) : r[1].indexOf('≥1') === 0 ? RT.badge('warn', r[1]) : RT.badge('info', r[1])}</td>
+          <td class="text-[12px] break-words">${RT.esc(r[2])}<div class="mono text-[10.5px] text-[#8a93b3] mt-0.5 break-all">${RT.esc(r[3])}</div></td></tr>`;
+      }).join('')}</tbody></table></div>
+      <div class="rt-alert warn mt-3"><span>ⓘ</span><div><b>F-A11 陷阱：不支持字段级 PATCH</b>。
+        虽然 SQL 是「null 字段不参与 SET」的局部更新，但 DTO 上 <code class="mono">title/creativeUrl/categoryCode/bid/dailyBudget</code>
+        全是 <code class="mono">@NotBlank/@NotNull</code> ⇒ <b>只传 bid 会得到 400</b>。
+        所以编辑页<b>必须先 GET 详情回填完整表单</b>再提交 —— 本页面就是这么做的。</div></div>`);
+  }
+
+  function sideDetail() {
+    return RT.card('P4 详情视图 · GET /admin/ad/' + adv.id, RT.tag('done') + '<span class="flex-1"></span>' + RT.ev('AdAdminService:75-81'),
+      `<pre class="rt-pre">${RT.esc(JSON.stringify({ code: 0, msg: 'ok', data: FETCHED }, null, 2))}</pre>
+      <div class="rt-hint mt-2">上面是<b>后端返回的原始快照</b>（含 <code class="mono">status:${FETCHED.ad.status}</code>），
+        与下方编辑表单的当前值解耦 —— 编辑过程中此面板不变，符合「详情接口只读」的语义。</div>
+      <div class="mt-3 flex items-center gap-3">
+        <div id="creative-slot" class="rounded-md border border-dashed border-[#d8deee] flex items-center justify-center text-[10px] text-[#8a93b3] text-center" style="width:74px;height:52px;flex:none">素材占位图<div class="mono" style="font-size:9px">（未请求网络）</div></div>
+        <div class="rt-hint flex-1"><b>默认不请求真实素材</b>：seed 的域名是 <code class="mono">cdn.example.com</code>
+          （<code class="mono">seed-demo.sql:53</code>），本机必然解析失败。需求文档 §6.2 P4 要求"准备占位图降级"——
+          正确做法是<b>失败即替换</b>，而不是让控制台一片红。
+          <button class="rt-btn sm mt-2" id="btn-img">试加载真实 URL（演示降级）</button>
+          <div class="mt-1" id="img-note"></div></div>
+      </div>
+      <div class="rt-hint mt-3">targets 排序由 SQL 保证 <code class="mono">ORDER BY dim_type, dim_value</code>；
+        广告不存在 ⇒ <b>404</b> <code class="mono">广告不存在: id=</code>，详情页须能渲染这个态。</div>`);
+  }
+
+  function sidePitfalls() {
+    return RT.card('提交后会发生什么（真实链路）', RT.badge('info', '写后即生效'),
+      `<ol class="text-[12.5px] space-y-2.5" style="list-style:decimal;padding-left:18px;color:#3c456b">
+        <li>ad 与 ad_target 在<b>同一事务</b>落库 ⇒ 中途失败不留孤儿定向。</li>
+        <li>下一次竞价检索<b>立刻能命中</b>新数据：检索是<b>直读 MySQL</b>，不是内存索引 ⇒ 没有"索引更新延迟"问题。
+          <div class="rt-hint mt-1">${RT.esc('AdAdminService:20-23')}</div></li>
+        <li>新广告首次被检索到时，<code class="mono">warmBudgets</code> 会用 <code class="mono">SETNX</code> 给它播种
+          <code class="mono">budget:{id}:{今日} = 日预算分</code>，TTL 2 天。<div class="rt-hint mt-1">${RT.esc('BudgetService:141-162')}</div></li>
+        <li><b>改 dailyBudget 不会改当天已存在的余额</b>：预热「只播种不覆盖」，新预算<b>次日生效</b>。
+          <div class="rt-hint mt-1">${RT.esc('warmBudgets:132-137 · §9.3 弱一致')}</div></li>
+        <li>若把预算调小（如 500→20），可竞次数从 ~271 掉到 ~9 ⇒ 连刷 15~20 次它必然消失（演示耗尽的经典手法）。</li>
+      </ol>`);
+  }
+
+  /* ================= 状态视图 ================= */
+  function loadingV() {
+    return `<div class="grid lg:grid-cols-[minmax(0,1fr)_390px] gap-5">
+      <div>${Array.apply(null, Array(3)).map(function () {
+        return `<div class="rt-card mb-5"><div class="rt-card-hd"><div class="rt-sk" style="height:16px;width:180px"></div></div>
+          <div class="rt-card-bd"><div class="rt-sk" style="height:12px;width:40%"></div>
+          <div class="rt-sk mt-2" style="height:36px"></div><div class="rt-sk mt-2" style="height:36px;width:70%"></div></div></div>`;
+      }).join('')}</div>
+      <div class="rt-card mb-5"><div class="rt-card-bd"><div class="rt-sk" style="height:160px"></div><div class="rt-sk mt-3" style="height:90px"></div></div></div></div>
+      <div class="rt-hint">编辑页的 loading 是<b>真实的阻塞态</b>：必须先 <code class="mono">GET /admin/ad/{id}</code> 拿到完整字段才能渲染表单（F-A11），
+      所以骨架屏要覆盖整个表单，而不是只在按钮上转圈。</div>`;
+  }
+  function emptyV() {
+    return RT.card('空态：新建模式（无既有数据）', RT.tag('done'),
+      `<div class="rt-empty"><div class="ic">＋</div>
+        <div class="mt-2 text-[14px] font-semibold text-[#4a5378]">当前 0 条定向 · 0 个已投放广告</div>
+        <div class="text-[12px] mt-1 max-w-[560px] mx-auto">新建态下 targets 为空是<b>合法初始态</b>（不是错误），
+        但提交会得到 400。表单应<b>禁用提交按钮并在旁说明</b>，而不是让用户点了才知道失败。
+        <div class="mt-2">${RT.ev('AdAdminService:53-55 · FR-A2')}</div></div></div>`);
+  }
+  function errorV() {
+    return RT.card('错误态', RT.badge('err', '400 / 404 / 409'),
+      `<div class="space-y-3">
+        <div class="rt-alert err"><span>⚠</span><div><b>404（最常见）</b>：广告已被删除或 id 写错
+          <div class="mono text-[12px] mt-1">{"code":404,"msg":"广告不存在: id=900003"}</div>
+          <div class="mt-1.5 text-[12.5px]">编辑页拿不到详情就无法回填表单 ⇒ 必须整页错误态 + 「返回列表」，不能渲染空表单让用户误提交。</div></div></div>
+        <div class="rt-alert err"><span>⚠</span><div><b>400（字段级）</b>
+          <div class="mono text-[12px] mt-1">{"code":400,"msg":"bid 应大于 0; title 长度不能超过 128"}</div>
+          <div class="mt-1.5 text-[12.5px]">msg 是<b>分号拼接的「字段名 + 约束文案」</b> ⇒ 前端可按字段名精确标红。
+            这也是我们<b>不必</b>在前端重复实现全部校验规则的理由：提交后照 msg 回填即可。</div></div></div>
+        <div class="rt-alert warn"><span>ⓘ</span><div><b>409（当前不会出现）</b>：<code class="mono">BizException.conflict</code> 已定义但
+          <b>全项目无抛出点</b> ⇒ 前端可保留映射以备将来"状态流转校验"落地。${RT.esc('BizException:37-40')}</div></div>
+      </div>`);
+  }
+  function permV() {
+    return RT.card('未登录 / 权限不足（模拟态）', RT.tag('new', '后端无鉴权'),
+      `<div class="rt-alert warn"><span>🔒</span><div>本页写操作<b>完全匿名</b>：任何能访问 8080 的人都能
+        PUT/DELETE <b>任意广告主</b>的广告。<code class="mono">advertiserId</code> 编辑态虽被禁用（不允许转移归属），
+        但那是<b>业务规则</b>而非<b>权限控制</b> —— 二者不可混淆。${RT.esc('requirements §9.5')}</div></div>`);
+  }
+  function notePartial() {
+    return RT.card('本页「部分实现」清单', RT.tag('partial'),
+      `<div class="space-y-2">${[
+        ['status=3 无法从本页恢复', '编辑能改 3→1，但 Redis spent 仍满 ⇒ 下次扣减又标回 3；需 POST /admin/budget/reset（不存在）'],
+        ['interests 类定向不生效', 'dim_type=4 可写入但 findCandidates 不 JOIN（FR-B13）⇒ 编辑器需明确标注"仅记录"'],
+        ['dim_type 5/6 完全无用', '请求 DTO 无 os/device 字段 ⇒ 写了永不被查（FR-B14）'],
+        ['dimValue 无字典约束', '可填任意字符串；真实字典需 GET /admin/targeting/values（SQL 已写好但无调用方）'],
+        ['改预算当日不生效', '预热只播种不覆盖 ⇒ 新预算次日生效（§9.3）'],
+        ['删除不清理引用', 'bid_log / billing_event / ad_freq 里的 adId 会变成孤立 ID，对账需注意']
+      ].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">${RT.tag('partial')}
+          <div><div class="text-[13px] font-semibold">${RT.esc(x[0])}</div><div class="rt-hint">${RT.esc(x[1])}</div></div></div>`;
+      }).join('')}</div>`);
+  }
+  function noteNew() {
+    return RT.card('本页若要完整，需后端补', RT.tag('new'),
+      `<div class="space-y-2">${[
+        ['GET /admin/targeting/values?dimType=', 'dimValue 输入框换成搜索式下拉（地域有 4748 个取值，不可能硬编码）'],
+        ['POST /admin/budget/reset?adId=', '解锁 status=3 的真实恢复通路'],
+        ['GET /admin/ads/targets?ids=', '让列表也能看到定向摘要'],
+        ['鉴权 + 广告主数据隔离', 'PUT/DELETE 校验"是否本人广告"'],
+        ['PUT 支持字段级 PATCH', '或新增 PATCH /admin/ad/{id}，让"只改出价"不必回传全部字段']
+      ].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">${RT.tag('new')}
+          <div><div class="mono text-[13px] font-bold" style="color:#1a4fd6">${RT.esc(x[0])}</div>
+          <div class="rt-hint">${RT.esc(x[1])}</div></div></div>`;
+      }).join('')}</div>`);
+  }
+
+  /* ================= 校验与交互 ================= */
+  function collect() {
+    const val = function (id) { const e = document.getElementById(id); return e ? e.value.trim() : ''; };
+    adv = {
+      id: adv.id, advertiserId: val('i-adv') ? +val('i-adv') : null, title: val('i-title'),
+      creativeUrl: val('i-url'), categoryCode: val('i-cat'),
+      bid: val('i-bid') ? +val('i-bid') : null, dailyBudget: val('i-budget') ? +val('i-budget') : null,
+      status: val('i-status') === '' ? null : +val('i-status'),
+      createdAt: adv.createdAt, updatedAt: adv.updatedAt
+    };
+  }
+
+  function validate() {
+    const e = [];
+    if (mode === 'create' && (adv.advertiserId == null || adv.advertiserId < 1)) e.push({ k: 'advertiserId', m: 'advertiserId 不能为空 / 应大于 0' });
+    if (!adv.title) e.push({ k: 'title', m: 'title 不能为空' });
+    else if (adv.title.length > 128) e.push({ k: 'title', m: 'title 长度不能超过 128' });
+    if (!adv.creativeUrl) e.push({ k: 'creativeUrl', m: 'creativeUrl 不能为空' });
+    else if (adv.creativeUrl.length > 255) e.push({ k: 'creativeUrl', m: 'creativeUrl 长度不能超过 255' });
+    if (!adv.categoryCode) e.push({ k: 'categoryCode', m: 'categoryCode 不能为空' });
+    if (adv.bid == null) e.push({ k: 'bid', m: 'bid 不能为空' });
+    else if (adv.bid < 0.0001) e.push({ k: 'bid', m: 'bid 应大于 0' });
+    else if (!/^\d{1,6}(\.\d{1,4})?$/.test(String(adv.bid))) e.push({ k: 'bid', m: 'bid 整数位最多 6 位、小数位最多 4 位' });
+    if (adv.dailyBudget == null) e.push({ k: 'dailyBudget', m: 'dailyBudget 不能为空' });
+    else if (adv.dailyBudget < 1) e.push({ k: 'dailyBudget', m: 'dailyBudget 应不小于 1 元' });
+    else if (!/^\d{1,10}(\.\d{1,2})?$/.test(String(adv.dailyBudget))) e.push({ k: 'dailyBudget', m: 'dailyBudget 整数位最多 10 位、小数位最多 2 位' });
+    if (adv.status != null && adv.status !== 1 && adv.status !== 2) e.push({ k: 'status', m: 'status 只能为 1(在投)/2(暂停)' });
+    if (targetsMode === 'replace') {
+      targets.forEach(function (t, i) {
+        if (t.dimType < 1 || t.dimType > 6) e.push({ k: 'targets', m: 'targets[' + i + '].dimType 应在 1~6 之间' });
+        if (!t.dimValue) e.push({ k: 'targets', m: 'targets[' + i + '].dimValue 不能为空' });
+        else if (t.dimValue.length > 64) e.push({ k: 'targets', m: 'targets[' + i + '].dimValue 长度不能超过 64' });
+      });
+      if (mode === 'create' && targets.length === 0) e.push({ k: 'targets', m: '新建广告必须至少带 1 条定向条件' });
+    }
+    return e;
+  }
+
+  function showErrs(e) {
+    errs = e;
+    const box = document.getElementById('err-box');
+    if (!box) return;
+    box.innerHTML = e.length
+      ? `<div class="rt-alert err"><span>⚠</span><div><b>校验未通过（${e.length} 项）· 后端会以 400 返回同样结构</b>
+         <div class="mono text-[12px] mt-1.5">{"code":400,"msg":"${RT.esc(e.map(function (x) { return x.m; }).join('; '))}"}</div>
+         <div class="mt-2 text-[12.5px]">字段已标红。真实做法：提交后按 msg 里的<b>字段名</b>回填，无需前端复刻全部规则。</div></div></div>`
+      : `<div class="rt-alert done"><span>✓</span><div><b>本地校验通过</b>，可提交。
+        后端还会做：advertiserId 非空（service 层）、targets 非空（service 层）、广告是否存在（404）。</div></div>`;
+  }
+
+  function submit() {
+    collect();
+    const e = validate();
+    if (e.length) { showErrs(e); RT.applyState(RT._cur); return; }
+    if (targetsMode === 'clear') {
+      RT.modal('二次确认：清空全部定向',
+        `<div class="rt-alert err"><span>⚠</span><div><b>你将提交 <code class="mono">targets: []</code></b>
+          <div class="mt-2">后端会 <code class="mono">DELETE FROM ad_target WHERE ad_id=${adv.id}</code> 且不再插入 ⇒
+          该广告<b>永远 JOIN 不上候选检索</b>，此后每次命中它的请求都会走兜底。</div>
+          <div class="mt-2">后端<b>不会</b>拦住这次操作（只有「新建」才校验非空），所以确认必须由前端弹。</div>
+        </div></div>`,
+        `<button class="rt-btn" onclick="RT.closeModal()">返回修改</button>
+         <button class="rt-btn danger" id="cfm-clear-send">仍要清空并提交</button>`);
+      const c = document.getElementById('cfm-clear-send');
+      if (c) c.onclick = function () { RT.closeModal(); send(); };
+      return;
+    }
+    send();
+  }
+
+  function send() {
+    const body = buildBody();
+    RT.modal(mode === 'create' ? '已提交 POST /admin/ad' : '已提交 PUT /admin/ad/' + adv.id,
+      `<div class="rt-alert done mb-3"><span>✓</span><div><b>原型不请求后端</b>，以下是<b>预期契约</b>（可在真实环境逐条验证）</div></div>
+       <div class="text-[12px] font-bold text-[#4a5378] mb-1">Request</div>
+       <pre class="rt-pre">${mode === 'create' ? 'POST' : 'PUT'} /admin/ad${mode === 'create' ? '' : '/' + adv.id}
+Content-Type: application/json
+
+${JSON.stringify(body, null, 2)}</pre>
+       <div class="text-[12px] font-bold text-[#4a5378] mt-3 mb-1">Response 200</div>
+       <pre class="rt-pre">${JSON.stringify(mode === 'create'
+         ? { code: 0, msg: 'ok', data: { id: 201 } }
+         : { code: 0, msg: 'ok', data: { id: adv.id, updated: true } }, null, 2)}</pre>
+       <div class="rt-hint mt-3">服务端日志：<code class="mono">新建广告 id=201 advertiserId=${adv.advertiserId} 定向 ${body.targets ? body.targets.length : 'null'} 条</code>
+         或 <code class="mono">更新广告 id=${adv.id} 是否重写定向=${body.targets !== null}</code>。${RT.esc('AdAdminService:69-70,124')}</div>
+       <div class="rt-alert info mt-3"><span>ⓘ</span><div>落库后<b>下一次竞价立刻生效</b>（直读 MySQL，无索引延迟）；
+         但 <code class="mono">dailyBudget</code> 的改动<b>当天不生效</b>（Redis 已播种的余额不被覆盖）。</div></div>`,
+      `<button class="rt-btn" onclick="RT.closeModal()">关闭</button>
+       <button class="rt-btn primary" onclick="RT.closeModal();location.href='ads.html'">回列表查看</button>`);
+    RT.toast('原型阶段不发起网络请求 · 已展示预期契约', 'info');
+  }
+
+  function bind() {
+    collect();
+    document.querySelectorAll('[data-tm]').forEach(function (b) {
+      b.onclick = function () { targetsMode = b.dataset.tm; RT.applyState(RT._cur); };
+    });
+    const add = document.getElementById('btn-addrow');
+    if (add) add.onclick = function () {
+      collect();
+      if (targetsMode === 'keep') targetsMode = 'replace';
+      targets = targets.concat([{ dimType: 1, dimValue: '' }]);
+      RT.applyState(RT._cur);
+    };
+    document.querySelectorAll('[data-t]').forEach(function (el) {
+      const i = +el.dataset.i, kind = el.dataset.t;
+      if (kind === 'del') { el.onclick = function () { collect(); targets.splice(i, 1); RT.applyState(RT._cur); }; }
+      else { el.oninput = el.onchange = function () { collect(); targets[i][kind === 'type' ? 'dimType' : 'dimValue'] = kind === 'type' ? +el.value : el.value; }; }
+    });
+    ['i-title', 'i-url', 'i-cat', 'i-bid', 'i-budget', 'i-status', 'i-adv'].forEach(function (id) {
+      const el = document.getElementById(id); if (el) { el.oninput = el.onchange = function () { collect(); renderPayload(); }; }
+    });
+    const b1 = document.getElementById('btn-submit'); if (b1) b1.onclick = submit;
+    const b2 = document.getElementById('btn-validate'); if (b2) b2.onclick = function () { collect(); showErrs(validate()); };
+    const bi = document.getElementById('btn-img');
+    if (bi) bi.onclick = function () {
+      const slot = document.getElementById('creative-slot'), note = document.getElementById('img-note');
+      slot.innerHTML = '<span class="rt-na">加载中…</span>';
+      const img = new Image();
+      img.onload = function () { slot.outerHTML = '<img src="' + RT.esc(adv.creativeUrl) + '" alt="素材预览" class="rounded-md" style="width:74px;height:52px;object-fit:cover">'; };
+      img.onerror = function () {
+        slot.className = 'rounded-md border border-dashed flex items-center justify-center text-[10px] text-center';
+        slot.style.borderColor = '#f3cdc9'; slot.style.background = '#fffafa'; slot.style.color = '#b3261e';
+        slot.innerHTML = '加载失败<br><span class="mono" style="font-size:9px">已降级为占位图</span>';
+        note.innerHTML = '这就是需求文档 §6.2 P4 要求的<b>占位图降级</b>：真实环境同样会失败（seed 素材是假域名），'
+          + '所以前端<b>必须</b>实现 onerror 分支，不能假设 <code class="mono">creative_url</code> 可访问。';
+      };
+      img.src = adv.creativeUrl;
+    };
+    const b3 = document.getElementById('btn-mode'); if (b3) b3.onclick = function () {
+      mode = mode === 'create' ? 'edit' : 'create';
+      location.href = 'ads-detail.html' + (mode === 'create' ? '?mode=create' : '?id=' + adv.id);
+    };
+    if (!errs.length) { const box = document.getElementById('err-box'); if (box) box.innerHTML = ''; } else showErrs(errs);
+  }
+
+  function renderPayload() {
+    const host = document.querySelector('.rt-card mb-5');
+    const pre = document.getElementById('payload-json');
+    if (pre) pre.innerHTML = '';
+    void host;
+    const cards = document.querySelectorAll('#body .rt-card');
+    cards.forEach(function (c) {
+      const h = c.querySelector('.rt-sec-title');
+      if (h && h.textContent.indexOf('提交体预览') >= 0) {
+        const p = c.querySelector('.rt-pre');
+        if (p) p.outerHTML = RT.json(buildBody());
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

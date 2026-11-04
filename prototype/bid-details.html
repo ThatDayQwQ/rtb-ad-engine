@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>竞价明细 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
+  @media (max-width: 1100px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .fl { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var M = window.MOCK, D = M.BID_DETAILS;
+  var filter = { range: '1h', adId: '', slot: '', result: '' };
+
+  RT.boot({ page: 'bid-details', title: '竞价明细', crumb: '平台工具 /', mount: 'page' });
+  RT.onState(render);
+
+  function fmtTime(d) {
+    var p = function (n, w) { return String(n).padStart(w || 2, '0'); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+      p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function slotName(code) {
+    var s = M.SLOT_CODES.filter(function (x) { return x.code === code; })[0];
+    return s ? s.name : code;
+  }
+
+  function rows() {
+    return D.rows.filter(function (r) {
+      if (filter.adId && String(r.adId || '').indexOf(filter.adId) < 0) return false;
+      if (filter.slot && r.slotCode !== filter.slot) return false;
+      if (filter.result && r.result !== filter.result) return false;
+      return true;
+    });
+  }
+
+  function resultTag(r) {
+    if (r.result === 'win') return RT.tag('竞得', 'done');
+    if (r.fallback || r.hasAd === 0) return RT.tag('保底', 'info');
+    return RT.tag('未获得', 'plain');
+  }
+
+  function table() {
+    var list = rows();
+    var body = list.length ? list.map(function (r) {
+      return '<tr>' +
+        '<td class="mono">' + fmtTime(r.bidAt) + '</td>' +
+        '<td class="mono">' + RT.esc(r.requestId.slice(0, 12)) + '…</td>' +
+        '<td>' + RT.esc(slotName(r.slotCode)) + '</td>' +
+        '<td>' + RT.esc(r.regionName) + '</td>' +
+        '<td class="n rt-num">' + r.age + '</td>' +
+        '<td>' + (r.gender === 1 ? '男' : '女') + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.candidateCnt) + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.matchCnt) + '</td>' +
+        '<td>' + resultTag(r) + '</td>' +
+        '<td>' + (r.adId ? RT.esc(String(r.adId)) : '—') + '</td>' +
+        '<td class="n rt-num">' + (r.winBid === null ? '—' : RT.money(r.winBid, 4)) + '</td>' +
+        '<td class="n rt-num">' + (r.payPrice === null ? '—' : '<b>' + RT.money(r.payPrice, 4) + '</b>') + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.costMs) + ' ms</td>' +
+        '</tr>';
+    }).join('') : RT.emptyRow(D.columns.length, '没有符合条件的竞价记录', '调整筛选条件后重试');
+
+    return '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:1180px"><thead><tr>' +
+      D.columns.map(function (c) {
+        return '<th class="' + (c.n ? 'n' : '') + '">' + RT.esc(c.label) + '</th>';
+      }).join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+      '<div class="rt-card-b" style="font-size:12px;color:var(--ink-2)">共 <b class="rt-num">' +
+      list.length + '</b> 条记录</div>';
+  }
+
+  function filters() {
+    var slotOpts = M.SLOT_CODES.map(function (s) {
+      return '<option value="' + s.code + '"' + (filter.slot === s.code ? ' selected' : '') + '>' +
+        RT.esc(s.name) + '</option>';
+    }).join('');
+    return '<div class="rt-card mb16"><div class="rt-card-b"><div class="filters">' +
+      '<div><div class="fl">时间范围</div><select class="rt-sel" id="f-range">' +
+        '<option value="1h"' + (filter.range === '1h' ? ' selected' : '') + '>最近 1 小时</option>' +
+        '<option value="6h"' + (filter.range === '6h' ? ' selected' : '') + '>最近 6 小时</option>' +
+        '<option value="1d"' + (filter.range === '1d' ? ' selected' : '') + '>最近 1 天</option>' +
+      '</select></div></div>' +
+      '<div><div class="fl">计划 ID</div><input class="rt-in" id="f-adid" placeholder="输入计划 ID" value="' + RT.esc(filter.adId) + '"></div>' +
+      '<div><div class="fl">广告位</div><select class="rt-sel" id="f-slot"><option value="">全部广告位</option>' + slotOpts + '</select></div>' +
+      '<div><div class="fl">竞价结果</div><select class="rt-sel" id="f-result">' +
+        '<option value="">全部结果</option>' +
+        '<option value="win"' + (filter.result === 'win' ? ' selected' : '') + '>竞得</option>' +
+        '<option value="fallback"' + (filter.result === 'fallback' ? ' selected' : '') + '>保底</option>' +
+      '</select></div>' +
+      '<div><button class="rt-btn pri" id="btn-query">查询</button></div>' +
+    '</div></div></div>';
+  }
+
+  function normal() {
+    return '<div class="rt-alert info mb16"><b>这是做什么的 · 给谁用的</b><span>' +
+      '本页属于<b>平台工具</b>，不是广告主功能：逐条竞价请求的原始日志供平台运营与技术支持排查问题使用。' +
+      '广告主侧的对应能力是<b>花费与账单</b>里的扣费流水与汇总消耗 —— 广告主关心「我的计划花了多少」，' +
+      '平台侧才需要「这一次请求发生了什么」。</span></div>' +
+      '<div class="rt-card mb16">' +
+        '<div class="rt-card-h"><span class="rt-card-t">竞价明细</span>' +
+        RT.badge('partial', '每次竞价都已记录到明细表，但目前还缺一个查询接口，页面数据为演示值') +
+        '<span class="rt-card-tools rt-hint">提示：可按计划、广告位、竞价结果筛选</span></div>' +
+        '<div class="rt-card-b tight">' + table() + '</div></div>' +
+      '<div class="rt-hint">「匹配计划数」是系统按人群条件找出的候选计划数量，「符合定向数」是这些计划中真正符合定向条件的数量；' +
+      '「保底」表示本次未匹配到合适广告，返回了保底广告且不计费。</div>';
+  }
+
+  function bind() {
+    var run = function () {
+      filter.range = (document.getElementById('f-range') || {}).value || '1h';
+      filter.adId = ((document.getElementById('f-adid') || {}).value || '').trim();
+      filter.slot = (document.getElementById('f-slot') || {}).value || '';
+      filter.result = (document.getElementById('f-result') || {}).value || '';
+      render('normal');
+      RT.toast('已按条件筛选');
+    };
+    var b = document.getElementById('btn-query');
+    if (b) b.onclick = run;
+    ['f-slot', 'f-result', 'f-range'].forEach(function (id) {
+      var e = document.getElementById(id);
+      if (e) e.onchange = run;
+    });
+    var ad = document.getElementById('f-adid');
+    if (ad) ad.onkeydown = function (e) { if (e.key === 'Enter') run(); };
+  }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="rt-card"><div class="rt-card-b tight"><table class="rt-tbl"><tbody>' +
+        RT.skeleton(9, 8) + '</tbody></table></div></div>';
+      return;
+    }
+
+    if (state === 'empty') {
+      host.innerHTML = filters() +
+        RT.emptyBox('所选条件下没有竞价记录',
+          '换个时间范围或清空筛选条件再试。若计划刚开始投放，通常需要等待几分钟才会产生记录。');
+      bind();
+      return;
+    }
+
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('明细加载失败',
+        '服务返回「系统繁忙，请稍后重试」，请稍后重新查询。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+
+    host.innerHTML = filters() + normal();
+    bind();
+  }
+})();
+</script>
+</body>
+</html>

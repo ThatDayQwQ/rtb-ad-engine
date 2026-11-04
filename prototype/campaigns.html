@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>广告计划管理 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+  .tab { padding: 7px 15px; font-size: 13px; color: var(--ink-2); cursor: pointer;
+    border: 1px solid transparent; border-bottom: 0; border-radius: 5px 5px 0 0; margin-bottom: -1px; }
+  .tab:hover { color: var(--ink); }
+  .tab.on { background: #fff; border-color: var(--line); border-bottom-color: #fff; color: var(--brand); font-weight: 600; }
+  .tab .cnt { font-size: 11px; color: var(--ink-3); margin-left: 4px; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+  .pill.ok { background: var(--ok-bg); color: #00845a; border: 1px solid var(--ok-line); }
+  .pill.plain { background: #f4f6fa; color: var(--ink-2); border: 1px solid var(--line); }
+  .pill.warn { background: var(--warn-bg); color: #96600a; border: 1px solid var(--warn-line); }
+  .prog { width: 70px; height: 5px; }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var M = window.MOCK, C = M.CAMPAIGNS;
+  var view = { tab: 'all', kw: '', page: 1, size: 8 };
+
+  RT.boot({ page: 'campaigns', title: '广告计划管理', crumb: '广告主控制台 /', mount: 'page' });
+  RT.onState(render);
+
+  function pill(s) {
+    var m = M.AD_STATUS[s];
+    return '<span class="pill ' + m.color + '">' + RT.esc(m.label) + '</span>';
+  }
+
+  function filtered() {
+    return C.rows.filter(function (r) {
+      if (view.tab !== 'all' && String(r.status) !== view.tab) return false;
+      if (view.kw && r.name.indexOf(view.kw) < 0 && String(r.id).indexOf(view.kw) < 0) return false;
+      return true;
+    });
+  }
+
+  function row(r) {
+    var used = Math.min(100, r.cost / r.dailyBudget * 100);
+    var canToggle = r.status === 1 || r.status === 2;
+    return '<tr>' +
+      '<td><a class="rt-lnk" href="campaign-form.html?id=' + r.id + '">' + RT.esc(r.name) + '</a>' +
+        '<div class="rt-hint">ID ' + r.id + ' · ' + RT.esc(r.categoryName) + ' · ' +
+        RT.esc(r.regionName) + ' · ' + RT.esc(r.ageBucket) + ' · ' + (r.gender === 'male' ? '男' : '女') + '</div></td>' +
+      '<td>' + pill(r.status) + '</td>' +
+      '<td class="n rt-num">' + RT.money(r.bid, 4) + '</td>' +
+      '<td class="n"><div class="rt-num">' + RT.money(r.dailyBudget) + '</div>' +
+        '<div class="rt-bar prog"><i class="' + (used >= 90 ? 'warn' : '') + '" style="width:' + used.toFixed(0) + '%"></i></div></td>' +
+      '<td class="n rt-num">' + RT.money(r.cost) + '</td>' +
+      '<td class="n rt-num">' + RT.int(r.pv) + '</td>' +
+      '<td class="n rt-num">' + RT.int(r.click) + '</td>' +
+      '<td class="n rt-num">' + RT.pct(r.ctr) + '</td>' +
+      '<td>' +
+        '<a class="rt-lnk" href="campaign-form.html?id=' + r.id + '">编辑</a> ' +
+        '<a class="rt-lnk" data-toggle="' + r.id + '" ' +
+          (canToggle ? '' : 'style="color:var(--ink-4);cursor:not-allowed"') + '>' +
+          (r.status === 1 ? '暂停' : '开启') + '</a> ' +
+        '<a class="rt-lnk" style="color:var(--fake)" data-del="' + r.id + '">删除</a>' +
+      '</td></tr>';
+  }
+
+  function table() {
+    var rows = filtered();
+    var pages = Math.max(1, Math.ceil(rows.length / view.size));
+    if (view.page > pages) view.page = pages;
+    var pageRows = rows.slice((view.page - 1) * view.size, view.page * view.size);
+    var cnt = { all: C.rows.length, '1': 0, '2': 0, '3': 0 };
+    C.rows.forEach(function (r) { cnt[String(r.status)]++; });
+
+    var tabs = '<div class="tabs">' + ['all', '1', '2', '3'].map(function (k) {
+      var label = k === 'all' ? '全部' : M.AD_STATUS[+k].label;
+      return '<div class="tab ' + (view.tab === k ? 'on' : '') + '" data-tab="' + k + '">' +
+        RT.esc(label) + '<span class="cnt">' + cnt[k] + '</span></div>';
+    }).join('') + '</div>';
+
+    var body = pageRows.length
+      ? pageRows.map(row).join('')
+      : RT.emptyRow(9, '没有符合条件的计划', '换个筛选条件，或新建一个计划');
+
+    return tabs +
+      '<div class="toolbar">' +
+        '<input class="rt-in" id="f-kw" style="width:220px" placeholder="搜索计划名称或 ID" value="' + RT.esc(view.kw) + '">' +
+        '<button class="rt-btn" id="btn-reset">重置</button>' +
+        '<span style="margin-left:auto"><a class="rt-btn pri" href="campaign-form.html">+ 新建计划</a></span>' +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:1080px"><thead><tr>' +
+      '<th>计划名称</th><th style="width:96px">状态</th><th class="n" style="width:96px">出价</th>' +
+      '<th class="n" style="width:110px">日预算</th><th class="n" style="width:104px">今日消耗</th>' +
+      '<th class="n" style="width:92px">展现量</th><th class="n" style="width:88px">点击量</th>' +
+      '<th class="n" style="width:74px">CTR</th><th style="width:150px">操作</th>' +
+      '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+      '<div class="rt-card-b" style="display:flex;align-items:center;font-size:12px;color:var(--ink-2)">' +
+        '<span>共 <b class="rt-num">' + rows.length + '</b> 个计划</span>' +
+        '<span style="margin-left:auto">' +
+          '<button class="rt-btn sm" data-page="prev"' + (view.page === 1 ? ' disabled' : '') + '>上一页</button> ' +
+          '<span class="rt-num">' + view.page + ' / ' + pages + '</span> ' +
+          '<button class="rt-btn sm" data-page="next"' + (view.page >= pages ? ' disabled' : '') + '>下一页</button>' +
+        '</span></div>';
+  }
+
+  function bind() {
+    document.querySelectorAll('[data-tab]').forEach(function (t) {
+      t.onclick = function () { view.tab = t.dataset.tab; view.page = 1; repaint(); };
+    });
+    var kw = document.getElementById('f-kw');
+    if (kw) {
+      kw.oninput = function () { view.kw = kw.value.trim(); view.page = 1; repaint(kw.value.trim()); };
+      kw.focus(); kw.setSelectionRange(view.kw.length, view.kw.length);
+    }
+    var rs = document.getElementById('btn-reset');
+    if (rs) rs.onclick = function () { view = { tab: 'all', kw: '', page: 1, size: 8 }; repaint(); };
+    document.querySelectorAll('[data-page]').forEach(function (b) {
+      b.onclick = function () { view.page += (b.dataset.page === 'next' ? 1 : -1); repaint(); };
+    });
+    document.querySelectorAll('[data-toggle]').forEach(function (a) {
+      a.onclick = function () {
+        var id = a.dataset.toggle;
+        var r = C.rows.filter(function (x) { return String(x.id) === id; })[0];
+        if (r.status === 3) { RT.toast('该计划今日预算已用完，暂不支持手动开启'); return; }
+        RT.toast(r.status === 1 ? '演示：已暂停计划 ' + id : '演示：已开启计划 ' + id);
+      };
+    });
+    document.querySelectorAll('[data-del]').forEach(function (a) {
+      a.onclick = function () {
+        var id = a.dataset.del;
+        RT.modal('删除计划 ' + id,
+          '<div class="rt-alert err"><b>删除后不可恢复</b><span>该计划的投放数据与定向条件会一并删除。</span></div>',
+          '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
+          '<button class="rt-btn pri" onclick="(function(){RT.toast(\'演示：不产生真实删除\');RT.closeModal();})()">确认删除</button>');
+      };
+    });
+  }
+
+  var keep = null;
+  function repaint(kwVal) {
+    keep = kwVal;
+    var slot = document.getElementById('list-slot');
+    if (!slot) return;
+    slot.innerHTML = table();
+    bind();
+    if (keep !== null && keep !== undefined) {
+      var k = document.getElementById('f-kw');
+      if (k) { k.value = keep; k.focus(); k.setSelectionRange(keep.length, keep.length); }
+    }
+  }
+
+  function normal() {
+    return '<div class="rt-card">' +
+      '<div class="rt-card-h"><span class="rt-card-t">我的广告计划</span>' +
+      RT.badge('done', '计划的新建、查询、编辑、删除、暂停/开启后端均已提供接口') +
+      '<span class="rt-card-tools rt-hint">消耗 / 展现 / 点击三列为演示数据</span></div>' +
+      '<div class="rt-card-b"><div id="list-slot">' + table() + '</div></div></div>' +
+      '<div class="rt-hint mt16">点击计划名称可进入编辑页；新建与编辑为二级页面，不单独占用左侧导航。</div>';
+  }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="rt-card"><div class="rt-card-b tight"><table class="rt-tbl"><tbody>' +
+        RT.skeleton(7, 8) + '</tbody></table></div></div>';
+      return;
+    }
+
+    if (state === 'empty') {
+      host.innerHTML = RT.emptyBox('还没有创建广告计划',
+        '新建计划时需要设置投放人群与出价，保存后即可参与实时竞价。',
+        '新建第一个计划', 'btn-new');
+      var b = document.getElementById('btn-new');
+      if (b) b.onclick = function () { location.href = 'campaign-form.html'; };
+      return;
+    }
+
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('计划列表加载失败',
+        '服务返回「系统繁忙，请稍后重试」，请稍后重新加载。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+
+    host.innerHTML = normal();
+    repaint(null);
+  }
+})();
+</script>
+</body>
+</html>

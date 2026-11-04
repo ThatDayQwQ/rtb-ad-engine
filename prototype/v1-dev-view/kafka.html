@@ -1,0 +1,403 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kafka 旁路监控台 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="pg"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P5 · Kafka 旁路监控台（需求文档 §6.2 P5 / §5.5 模块 E / §5.10 模块 J）
+ * 数据源：MOCK.KAFKA + MOCK.ENUMS.groups + MOCK.ERRORS + MOCK.CONFLICTS
+ * 纯前端演示，不发起任何网络请求，不含真实消费逻辑。
+ * ======================================================================== */
+(function () {
+  'use strict';
+  const M = window.MOCK, K = M.KAFKA, G = M.ENUMS.groups, RTw = window.RT;
+
+  let paused = false;                 // 暂停/恢复切换（lagNormal ↔ lagPaused）
+  let grp = 'billing-recon';          // lag 查询的消费组
+  let paramErr = null;                // group 缺失 → 400
+  let lastAction = null;              // 最近一次 pause/resume 的响应外壳
+
+  const GROUPS = G.map(g => g.grp);
+  const groupOf = (name) => G.filter(g => g.grp === name)[0] || { grp: name, table: '—', duty: '—' };
+  const lagRows = () => (RTw.is('empty') ? [] : (paused ? K.lagPaused : K.lagNormal));
+  const sum = (rs, f) => rs.reduce((a, r) => a + f(r), 0);
+
+  /* ---------------- 契约快照 ---------------- */
+  function paramsCard() {
+    const kv = [
+      ['topic', '<span class="mono font-bold">' + K.topic + '</span> ' + RTw.badge('muted', '启动时自动建主题 · ' + RTw.ev('KafkaTopicConfig:16-24'))],
+      ['partitions / replicas', '<span class="mono">' + K.partitions + ' / ' + K.replicas + '</span> ' + RTw.badge('warn', '副本=1：单节点必须为 1，非生产级容错')],
+      ['acks', '<span class="mono">' + K.acks + '</span> ' + RTw.badge('done', '不丢配置') ],
+      ['enable.idempotence', '<span class="mono">' + K.idempotence + '</span> · <span class="mono">retries=' + K.retries + '</span>'],
+      ['ack-mode', '<span class="mono">' + K.ackMode + '</span> ' + RTw.badge('warn', '手动 ack：异常重抛 ⇒ 不 ack ⇒ 重投（见 §11-1）')],
+      ['max.poll.records', '<span class="mono">' + K.maxPoll + '</span> ' + RTw.badge('muted', '单批拉取上限，暂停期间不影响 broker 侧 end offset 增长')],
+      ['分区键', '<code class="mono">key = String.valueOf(adId)</code>，为 null 时用 <code class="mono">"fallback"</code> ⇒ 同广告事件严格有序 ' + RTw.ev('FR-E4 · BidEventPublisher:38')]
+    ];
+    return RTw.card('生产者 / 消费者参数（application.yml 口径）', RTw.tag('done'),
+      '<dl class="rt-kv">' + kv.map(x => '<dt>' + x[0] + '</dt><dd>' + x[1] + '</dd>').join('') + '</dl>' +
+      '<div class="rt-alert info mt-4"><span>◇</span><div><b>旁路语义</b>：<code class="mono">send(...).whenComplete</code> 只记 warn、<b>不等待 broker 确认</b>，' +
+      '整个发送包在 try-catch 里 ⇒ 主链路 RT 不受 Kafka 可用性影响（FR-E3）。代价是「事件可能没进 broker」，' +
+      '与「计费事件绝对不能丢」的主张存在张力 → ' + RTw.ev('§11.2 Q2') + '。</div></div>',
+      { right: RTw.ev('§5.5 FR-E3/E4/E5/E6/E7 · application.yml:55-74') });
+  }
+
+  /* ---------------- 演练控制 ---------------- */
+  function controlCard(state) {
+    const tone = paused ? 'err' : 'done';
+    const act = RTw.api('POST', paused ? '/admin/consumer/resume' : '/admin/consumer/pause');
+    const last = lastAction
+      ? '<div class="rt-alert done mt-3"><span>✓</span><div><b>模拟响应（不发请求）</b> ' + RTw.json(lastAction) + '</div></div>' : '';
+    return RTw.card('消费容器演练', RTw.tag('done'),
+      '<div class="flex items-center gap-3 flex-wrap mb-4">' +
+      '<span class="rt-badge ' + tone + '"><i class="dot"></i>' + (paused ? '容器已暂停（paused）' : '容器运行中（running）') + '</span>' +
+      '<span class="rt-hint">接口 <span class="mono">' + act + '</span> 无入参，返回 <code class="mono">data.status</code></span>' +
+      '<span class="flex-1"></span>' +
+      (paused
+        ? '<button class="rt-btn primary" data-act="resume">▶ 恢复全部容器</button>'
+        : '<button class="rt-btn danger" data-act="pause">⏸ 暂停全部容器</button>') +
+      '</div>' +
+      '<div class="rt-alert warn"><span>⚠</span><div><b>全局粒度：将同时暂停三个消费组，无法只停一组</b>。' +
+      '现实现是 <code class="mono">registry.getAllListenerContainers().forEach(pause)</code>，无任何过滤条件（' +
+      RTw.ev('FR-E12 · ConsumerAdminController:52-62') + '）。' +
+      '按组暂停需新增 <code class="mono">?group=</code> 参数（' + RTw.tag('new', 'FR-J3 需新增') + '，成本「低」：可按 <code class="mono">listenerId</code> 过滤）' +
+      RTw.ev('§10.3-9') + '。</div></div>' +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      G.map(g => '<div class="rt-flow-node" style="border-left-color:' + (g.grp === grp ? '#1a4fd6' : '#9a6400') + '">' +
+        '<div class="t mono">' + g.grp + '</div>' +
+        '<div class="d">落库表 <code class="mono">' + g.table + '</code><br>' + g.duty + '<br>' +
+        (paused ? '<span style="color:#b3261e">本组已被暂停（全局动作波及）</span>' : '<span style="color:#0c7a63">正常消费</span>') + '</div></div>').join('') +
+      '</div>' +
+      '<div class="rt-alert info mt-4"><span>◉</span><div><b>暂停期间主链路不受影响</b>：<code class="mono">/bid</code> 仍 200 且 <code class="mono">wallMs</code> 无退化，' +
+      '事件在 broker 堆积、<code class="mono">lag</code> 随请求数增长；<code class="mono">resume</code> 后从<b>已提交位点</b>重放，lag 回落、三张表行数追平（FR-J1/J2）。' +
+      '本页下方 lag 数值即这两个快照的切换。</div></div>' + last,
+      { right: RTw.ev('§6.2 P5 · §5.10 FR-J1/J2/J3') });
+  }
+
+  /* ---------------- lag 表 ---------------- */
+  function lagCard(state) {
+    if (state === 'perm') {
+      return RTw.card('消费组 lag', RTw.tag('new', '模拟态'),
+        '<div class="rt-empty" style="padding:32px 20px"><div class="ic">🔒</div>' +
+        '<div class="text-[13.5px] font-semibold text-[#4a5378] mt-2">假定「仅 SRE 角色可见旁路」的权限形态</div>' +
+        '<div class="text-[12px] mt-1">后端无认证无授权，<code class="mono">/admin/consumer/pause</code> 任何人可调 ⇒ 真实不存在 401/403（' + RTw.ev('§9.5') + '）</div></div>',
+        { right: RTw.ev('§9.5') });
+    }
+    const rows = lagRows();
+    const maxLag = Math.max.apply(null, rows.map(r => r.lag).concat([1]));
+    let alert = '';
+    if (paramErr) {
+      const e = M.ERRORS.filter(x => x.msg.indexOf('缺少必要参数') >= 0)[0] || {};
+      alert = '<div class="rt-alert err mb-4"><span>⚠</span><div><b>HTTP 400 · code=400</b> <code class="mono">msg="缺少必要参数 group"</code>' +
+        '<div class="text-[12px] mt-1">触发条件：缺 <code class="mono">@RequestParam</code> —— 正是 <code class="mono">/admin/kafka/lag</code> 不带 <code class="mono">group</code>。' +
+        RTw.ev((e.src || 'GlobalExceptionHandler:65-70') + ' · FR-E13') + '</div></div></div>';
+    } else if (state === 'error') {
+      alert = '<div class="rt-alert err mb-4"><span>⚠</span><div><b>AdminClient 异常（Kafka 未起 / broker 不可达）⇒ 500「服务内部错误」</b>：' +
+        'UI 应显示「Kafka 不可达」而不是白屏。后端刻意不泄漏细节，只有 <code class="mono">requestId</code> 可给运维。' +
+        RTw.ev('§6.2 P5 · FR-E13 · GlobalExceptionHandler:86-91') + '</div></div>';
+    }
+
+    let tbl;
+    const head = '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>topic</th><th>partition</th><th>committed</th><th>end</th><th>lag</th><th>相对长度</th></tr></thead><tbody>';
+    if (paramErr) tbl = head + '<tr><td colspan="6"><div class="rt-empty"><div class="ic">⚠</div>' +
+      '<div class="mt-2 text-[13.5px] font-semibold" style="color:#b3261e">HTTP 400 · 缺少必要参数 group</div>' +
+      '<div class="text-[12px] mt-1 mono">GET /admin/kafka/lag · @RequestParam group 无默认值 ⇒ 请求在进入方法体之前就被 Spring 拒绝，无任何分区数据</div>' +
+      '<div class="text-[12px] mt-1">' + RTw.ev('GlobalExceptionHandler:65-70 · FR-E13') + '</div></div></td></tr></tbody></table></div>';
+    else if (state === 'error') tbl = head + RTw.errRow(6) + '</tbody></table></div>';
+    else if (state === 'loading') tbl = head + RTw.skeleton(3, 6) + '</tbody></table></div>';
+    else if (!rows.length) tbl = head +
+      RTw.emptyRow(6, '该消费组尚无提交位点（可能从未消费）', '接口返回 <code class="mono">code=0 · data=[]</code>，与「Kafka 挂了」是两回事') + '</tbody></table></div>';
+    else {
+      tbl = '<div class="rt-scroll-x"><table class="rt-tbl" id="lag-tbl"><thead><tr>' +
+        ['topic', 'partition', 'committed（已提交位点）', 'end（末位偏移）', 'lag', 'lag 相对长度', '距 SLA'].map(h => '<th>' + h + '</th>').join('') +
+        '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' +
+          '<td class="mono">' + r.topic + '</td>' +
+          '<td class="mono font-bold">' + r.partition + '</td>' +
+          '<td class="n mono">' + r.committed.toLocaleString('zh-CN') + '</td>' +
+          '<td class="n mono">' + r.end.toLocaleString('zh-CN') + '</td>' +
+          '<td class="n"><span class="mono font-bold" style="color:' + (r.lag > K.lagAlertThreshold ? '#b3261e' : '#0c7a63') + '">' + r.lag.toLocaleString('zh-CN') + '</span></td>' +
+          '<td style="min-width:150px"><div class="rt-lat"><i style="width:' + Math.max(3, r.lag / maxLag * 100).toFixed(1) + '%"></i></div>' +
+          '<div class="text-[10.5px] text-[#8a93b3] mono mt-1">' + (r.lag / maxLag * 100).toFixed(1) + '% of max(' + maxLag.toLocaleString('zh-CN') + ')</div></td>' +
+          '<td>' + (r.lag > K.lagAlertThreshold ? RTw.badge('err', '积压 · 需查消费者') : RTw.badge('done', '健康')) + '</td>' +
+          '</tr>').join('') +
+        '<tr style="background:#f7f9fd"><td class="text-[12px] font-bold" colspan="4">合计（' + rows.length + ' 分区 · 按 partition 各一行）</td>' +
+        '<td class="n mono font-bold">' + sum(rows, r => r.lag).toLocaleString('zh-CN') + '</td>' +
+        '<td colspan="2" class="text-[11.5px] text-[#66709a]">committed 合计 ' + sum(rows, r => r.committed).toLocaleString('zh-CN') +
+        ' · end 合计 ' + sum(rows, r => r.end).toLocaleString('zh-CN') + '</td></tr>' +
+        '</tbody></table></div>';
+    }
+
+    const g = groupOf(grp);
+    return RTw.card('消费组 lag 分布（' + RTw.api('GET', '/admin/kafka/lag') + '）', RTw.tag('done'),
+      '<div class="rt-alert warn mb-4"><span>◇</span><div><b>「积压 / 健康」阈值 ' + K.lagAlertThreshold + ' 是【建议新增·产品待定】</b>：' +
+        '需求文档 §6.2 P5 只说「建议 2s 轮询」，代码与 application.yml 里<b>都不存在</b>任何 lag 告警阈值 ⇒ 这个数字不是后端规则，' +
+        '而是原型为色彩区分假定的产品参数（真实值应由 SLO 推导，并落到告警而非页面着色）。' +
+        RTw.ev('MOCK.KAFKA.lagAlertThreshold · requirements §6.2 P5') + '</div></div>' +
+      alert +
+      '<div class="flex items-end gap-3 flex-wrap mb-4">' +
+      '<div class="rt-field" style="min-width:260px"><label>group <span class="rt-req">*（必填，缺失即 400）</span></label>' +
+      '<input class="rt-input mono' + (paramErr ? ' err' : '') + '" id="grp-in" value="' + RTw.esc(grp) + '" placeholder="billing-recon"></div>' +
+      '<button class="rt-btn primary" data-act="query">查询 lag</button>' +
+      '<button class="rt-btn danger" data-act="query-missing">模拟不带 group</button>' +
+      '<div class="flex-1"></div>' +
+      '<div class="text-right"><div class="text-[10.5px] uppercase tracking-wider text-[#8a93b3] mb-1">另两个消费组</div>' +
+      '<div class="flex gap-1.5">' + GROUPS.map(x => '<button class="rt-btn sm' + (x === grp ? ' primary' : '') + '" data-act="pick" data-g="' + x + '">' + x + '</button>').join('') + '</div></div>' +
+      '</div>' +
+      '<div class="rt-hint mb-3">当前组落 <code class="mono">' + g.table + '</code> · 职责' + RTw.esc(g.duty) +
+      '。返回结构 <code class="mono">data = [{topic,partition,committed,end,lag}]</code>（' + RTw.ev('ConsumerAdminController:81-87 · FR-E13') + '）。' +
+      '真实页面建议 <b>2s 轮询</b>；本原型是静态快照，点「查询 lag」在 ' + K.lagNormal[0].topic + ' 的两个快照间切换。</div>' +
+      tbl +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      (rows.length
+        ? rows.map(r => '<div class="rt-flow-node"><div class="t">partition ' + r.partition + '</div>' +
+          '<div class="d"><div class="rt-lat mb-1"><i style="width:' + Math.max(3, r.lag / maxLag * 100).toFixed(1) + '%"></i></div>' +
+          'lag <span class="mono font-bold">' + r.lag.toLocaleString('zh-CN') + '</span> · 占本组总积压 ' +
+          (r.lag / Math.max(1, sum(rows, x => x.lag)) * 100).toFixed(1) + '%<br>分区键是 <code class="mono">adId</code> ⇒ 单分区积压不必然代表全局堵塞，但重放只能按分区顺序推进。</div></div>').join('')
+        : '<div class="rt-flow-node"><div class="t">无分区数据</div><div class="d">该组无提交位点或请求未成功 ⇒ 不画空柱。</div></div>') +
+      '</div>',
+      { right: RTw.ev('§6.2 P5 · FR-E13 · FR-J1') });
+  }
+
+  /* ---------------- 三组落库进度 ---------------- */
+  function countsCard(state) {
+    const c = K.counts;
+    if (state === 'new') {
+      return RTw.card('三组落库进度', RTw.tag('new'),
+        '<div class="rt-alert err mb-4"><span>⚠</span><div><b>整卡依赖 ' + RTw.api('GET', '/admin/kafka/counts') + '，代码中不存在该接口</b>（' +
+        RTw.ev('FR-J4 · §7-21 · §10.3-3') + '）。期望 <code class="mono">data = {billingEvent, bidStatHourly, adFreq, processedByGroup[]}</code>。' +
+        '<div class="text-[12px] mt-1">成本评估「低」：三张表 <code class="mono">COUNT(*)</code> 即可，注意 <code class="mono">bid_log</code> 全表扫。</div></div></div>' +
+        '<div class="rt-empty" style="padding:30px 20px"><div class="ic">— — —</div>' +
+        '<div class="text-[13.5px] font-semibold text-[#4a5378] mt-2">上线前此处无数据</div>' +
+        '<div class="text-[12px] mt-1">前端可先按此契约开发，但必须等接口交付</div></div>',
+        { right: RTw.ev('§10.3 清单第 3 项') });
+    }
+    const tables = [
+      { name: 'billing_event', rows: c.billingEvent, key: 'PK(event_id)', fold: '与事件 1:1（upsert 只更新 pay_price）', g: 'billing-recon', loss: '绝对不能丢', ev: 'FR-E9 · all-schema.sql:128-135' },
+      { name: 'bid_stat_hourly', rows: c.bidStatHourly, key: 'PK(stat_hour, ad_id)', fold: '多事件折叠成一行：impressions+1、spend+spend', g: 'hourly-preagg', loss: '可重算', ev: 'FR-E10 · all-schema.sql:146-152' },
+      { name: 'ad_freq', rows: c.adFreq, key: 'PK(ad_id)', fold: '同广告折叠：cnt = cnt + 1（维度按 ad_id 而非 userId）', g: 'freq-antifraud', loss: '中间态', ev: 'FR-E11 · all-schema.sql:174-178' }
+    ];
+    const max = Math.max.apply(null, tables.map(t => t.rows).concat([1]));
+    const bar = (v, tone) => '<div class="rt-lat"><i style="width:' + Math.max(2, v / max * 100).toFixed(1) + '%' + (tone ? ';background:' + tone : '') + '"></i></div>';
+    return RTw.card('三组落库进度（同一事件被三组各消费一次）', RTw.tag('new', '⚠️ 需新增接口 GET /admin/kafka/counts'),
+      '<div class="rt-alert warn mb-4"><span>⚠</span><div>本卡数据为<b>原型 mock</b>：接口在 ' + RTw.ev('§7-21') + ' 标为【建议新增】，' +
+      '表是真实存在的（可 SQL 查），缺的只是 HTTP 出口。三组幂等模板见 ' + RTw.ev('§5.5 FR-E8') + '。</div></div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>消费组</th><th>落库表</th><th>行数</th><th>相对规模</th><th>主键 / 折叠粒度</th><th>可丢性</th><th>证据</th></tr></thead><tbody>' +
+      tables.map(t => '<tr><td class="mono font-semibold">' + t.g + '</td><td class="mono">' + t.name + '</td>' +
+        '<td class="n"><span class="mono font-bold">' + RTw.int(t.rows) + '</span></td>' +
+        '<td style="min-width:140px">' + bar(t.rows) + '</td>' +
+        '<td class="text-[12px]"><code class="mono">' + t.key + '</code><br>' + t.fold + '</td>' +
+        '<td>' + RTw.badge(t.loss.indexOf('不能') >= 0 || t.loss.indexOf('绝对') >= 0 ? 'err' : 'muted', t.loss) + '</td>' +
+        '<td>' + RTw.ev(t.ev) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      tables.map(t => '<div class="rt-flow-node" style="border-left-color:' + (t.loss.indexOf('绝对') >= 0 ? '#b3261e' : '#8a93b3') + '">' +
+        '<div class="t">' + t.name + '</div><div class="d"><span class="mono font-bold">' + t.rows.toLocaleString('zh-CN') + '</span> 行<br>' + t.fold + '</div></div>').join('') +
+      '</div>' +
+      '<div class="mt-5"><div class="text-[13px] font-bold mb-2">幂等去重表 processed_event 按 grp 计数</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>grp</th><th>已处理行数</th><th>与落库表比对</th></tr></thead><tbody>' +
+      c.processedByGroup.map(p => {
+        const t = tables.filter(x => x.g === p.grp)[0] || {};
+        return '<tr><td class="mono">' + p.grp + '</td><td class="n mono">' + p.rows.toLocaleString('zh-CN') + '</td>' +
+          '<td class="text-[12px]">' + (t.rows === p.rows
+            ? RTw.badge('done', '与 ' + t.name + ' 1:1')
+            : RTw.badge('muted', t.name + ' = ' + t.rows.toLocaleString('zh-CN') + ' 行 ⇒ 差异来自主键折叠，不是丢数据')) +
+          ' 去重与业务写同事务：失败重抛 ⇒ 回滚标记，不留「已标记未落库」的空洞 ' + RTw.ev('FR-H1/H2 · all-schema.sql:160-164') + '</td></tr>';
+      }).join('') + '</tbody></table></div></div>',
+      { right: RTw.ev('§6.2 P5 落库进度卡 · §11-4') });
+  }
+
+  /* ---------------- 缓冲队列 ---------------- */
+  function bufferCard(state) {
+    const rows = K.buffers;
+    const load = (b) => Math.min(100, Math.round(b.dropped / b.cap * 100)) || 0;
+    return RTw.card('两个本地缓冲队列（不走 Kafka 的那两条）', RTw.tag('partial', '计数无 HTTP 出口'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>线程 / 队列名</th><th>容量 QUEUE_CAP</th><th>BATCH_SIZE</th><th>FLUSH_MS</th><th>已刷 flushed</th><th>已丢 dropped</th><th>队列占用</th><th>可丢性</th></tr></thead><tbody>' +
+      rows.map(b => '<tr><td class="mono font-semibold">' + b.name + '</td>' +
+        '<td class="n mono">' + b.cap.toLocaleString('zh-CN') + '</td>' +
+        '<td class="n mono">' + b.batch + '</td>' +
+        '<td class="n mono">' + b.flushMs + '</td>' +
+        '<td class="n mono">' + b.flushed.toLocaleString('zh-CN') + '</td>' +
+        '<td class="n"><span class="mono font-bold" style="color:' + (b.dropped ? '#b3261e' : '#0c7a63') + '">' + b.dropped + '</span></td>' +
+        '<td style="min-width:130px"><div class="rt-lat"><i style="width:' + Math.max(2, load(b) || 2) + '%"></i></div>' +
+        '<div class="text-[10.5px] text-[#8a93b3] mono mt-1">' + b.dropped + ' / ' + b.cap.toLocaleString('zh-CN') + '</div></td>' +
+        '<td>' + RTw.badge(b.lossy.indexOf('自愈') >= 0 ? 'muted' : 'warn', b.lossy) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-2 gap-4 mt-4">' +
+      '<div class="rt-flow-node"><div class="t">bid-detail-flusher · 10000 / 500 / 200ms</div>' +
+      '<div class="d">主链路只做 <code class="mono">queue.offer()</code>；队列满 ⇒ 丢弃 + 计数 + 每 1000 条一次 warn，' +
+      '<b>绝不阻塞、绝不抛</b>。触发条件：满 500 条 <b>或</b> 自第一条起 200ms，先到者 <code class="mono">jdbc.batchUpdate</code>。' +
+      '低流量下明细最多延迟 200ms 落库；<code class="mono">destroy()</code> 会把残余分批刷完，关闭不丢尾批。' +
+      '<div class="mt-1">' + RTw.ev('FR-F2/F3/F4/F5 · BidDetailBuffer:40-44,94-178') + '</div></div></div>' +
+      '<div class="rt-flow-node"><div class="t">ad-exhausted-flusher · 10000 / 100 / 50ms</div>' +
+      '<div class="d">只投「真余额不足」的候选，Redis 超时/连接异常的候选<b>不投递</b>（避免抖动把正常广告标 3）。' +
+      '同批内 adId 用 <code class="mono">LinkedHashSet</code> 去重，后台执行 <code class="mono">UPDATE ad SET status=3 WHERE status=1 AND id IN (…)</code> ⇒ 重复标同一 id 幂等。' +
+      '<div class="mt-1">' + RTw.ev('FR-C6/C7/C8 · ExhaustedBuffer:47-51,120,183-196') + '</div></div></div>' +
+      '</div>' +
+      '<div class="rt-alert warn mt-4"><span>◐</span><div><b>droppedTotal() / flushedTotal() 是 public 方法，但没有任何 HTTP 或指标出口</b>（' +
+      RTw.tag('partial', 'FR-F6 部分实现') + '）⇒ 前端<b>看不到真实丢了多少</b>。本卡的 dropped 是 mock 占位；' +
+      '真实接入需 ' + RTw.api('GET', '/admin/kafka/counts') + ' 或指标出口一起补。' +
+      RTw.ev('BidDetailBuffer:112-119 · ExhaustedBuffer:104-110 · §9.4 缓冲队列计数') + '</div></div>',
+      { right: RTw.ev('§5.6 模块 F · §4.5 明细落库流程') });
+  }
+
+  /* ---------------- 数据分级 ---------------- */
+  function tierCard() {
+    const t1 = M.TABLES.filter(t => ['billing_event', 'bid_log', 'ad'].indexOf(t.name) >= 0);
+    const tiers = [
+      { c: '#b3261e', t: '不可丢 → Kafka 旁路', d: '<b>计费事实</b>。走 <code class="mono">bid_event</code> + <code class="mono">acks=all</code> + 幂等生产者 + 三组 <code class="mono">manual_immediate</code> 手动 ack + <code class="mono">processed_event</code> 幂等；失败重抛不 ack ⇒ 重投。', k: 'billing_event', loss: t1.filter(x => x.name === 'billing_event')[0].loss, ev: 'FR-E6/E7/E9 · §8.1', tag: 'done' },
+      { c: '#9a6400', t: '可丢可采样 → 本地有界队列', d: '<b>竞价明细</b>。走 <code class="mono">bid-detail-flusher</code>，队列满直接丢、单批异常丢整批，主链路不等它。理由：明细用于分析，丢了没有账务后果，而把 19 列同步写进主链路会直接吃掉 1000ms 预算。', k: 'bid_log', loss: t1.filter(x => x.name === 'bid_log')[0].loss, ev: 'FR-F2/F3 · §8.1', tag: 'done' },
+      { c: '#0c7a63', t: '可丢且自愈 → 批量状态回写', d: '<b>status=3 回写</b>。走 <code class="mono">ad-exhausted-flusher</code>。即使整批丢，下一次竞价仍会扣减失败并重新投递 ⇒ 收敛到同一个结果，所以不需要 Kafka 的持久化保证。', k: 'ad.status', loss: '可丢 + 自愈（幂等 UPDATE … WHERE status=1）', ev: 'FR-C6/C8 · BidService:254-258', tag: 'done' }
+    ];
+    return RTw.card('项目主张：数据分级 —— 按「丢了有没有业务后果」划分，不按性能划分', RTw.tag('done'),
+      '<div class="grid lg:grid-cols-3 gap-3">' +
+      tiers.map(t => '<div class="rt-flow-node" style="border-left-color:' + t.c + '">' +
+        '<div class="t">' + t.t + '</div>' +
+        '<div class="d">' + t.d +
+        '<div class="mt-2"><span class="rt-chip on">' + RTw.esc(t.k) + '</span> ' + RTw.badge('muted', t.loss) + '</div>' +
+        '<div class="mt-1">' + RTw.ev(t.ev) + '</div></div></div>').join('') +
+      '</div>' +
+      '<div class="rt-flow mt-4">' +
+      ['竞价主链路 /bid', 'emit() 发 BidEvent', 'topic bid_event · 3 分区', '三组各消费一次', '三张表落库 + 幂等去重']
+        .map((n, i, a) => '<div class="rt-flow-node"><div class="t">' + (i + 1) + '. ' + n + '</div>' +
+          '<div class="d">' + ['', 'fire-and-forget，不阻塞主链路', 'acks=all · RF=1', '同一事件三组独立位点', 'INSERT IGNORE / ON DUPLICATE KEY']
+            [i] + '</div></div>' + (i < a.length - 1 ? '<span class="rt-flow-arrow">→</span>' : '')).join('') +
+      '</div>' +
+      '<div class="rt-alert info mt-4"><span>◇</span><div>对照：' + RTw.ev('§9.2 可靠性') + ' 记的「Redis 无持久化 + 单节点副本=1」是这条分级链的<b>已知边界</b>：' +
+      '链路内不丢（手动 ack + 幂等），但 broker/存储本身不是生产级容错。演示时按 demo 声明，不当作可上线的可靠性方案。</div></div>',
+      { right: RTw.ev('§1.2 项目主张 · OVERVIEW.pillars[0] · §4.4/§4.5') });
+  }
+
+  /* ---------------- §11-1 风险 ---------------- */
+  function riskCard() {
+    const c = M.CONFLICTS.filter(x => x.id === '11-1')[0];
+    const chain = [
+      ['rtb.fallback.enabled = false', 'A/B 对照组开关，用于测「改造前空广告率」', 'warn'],
+      ['失败出口返回 hasAd=false · winner=null', '7 个出口全部返回空结果', 'warn'],
+      ['BidEvent.adId = null', '事件仍照发（emit 在所有出口都调用）', 'err'],
+      ['INSERT ad_freq(ad_id…) 撞 NOT NULL', 'ad_freq.ad_id 与 bid_stat_hourly.ad_id 均 NOT NULL', 'err'],
+      ['异常上抛 ⇒ 不 ack', 'manual_immediate + 失败重抛 ⇒ 位点不前进', 'err'],
+      ['同分区无限重投 ⇒ 消费组卡死', 'lag 单调上涨，三组同时被打死', 'err']
+    ];
+    const cfg = M.SYSTEM.config.filter(x => x.k === 'rtb.fallback.enabled')[0] || {};
+    return RTw.card('§11-1 高危：关闭兜底会把旁路消费组永久卡死', RTw.tag('partial', '已实现但有害'),
+      '<div class="rt-alert err mb-4"><span>⚠</span><div><b>' + RTw.esc(c.title) + '</b><div class="text-[12.5px] mt-1">' + RTw.esc(c.detail) + '</div>' +
+      '<div class="mt-2">' + RTw.badge('err', c.level) + RTw.ev(c.ev) + '</div></div></div>' +
+      '<div class="rt-flow">' + chain.map((s, i, a) =>
+        '<div class="rt-flow-node" style="border-left-color:' + (s[2] === 'err' ? '#b3261e' : '#9a6400') + '">' +
+        '<div class="t">' + (i + 1) + '. ' + s[0] + '</div><div class="d">' + s[1] + '</div></div>' +
+        (i < a.length - 1 ? '<span class="rt-flow-arrow">→</span>' : '')).join('') + '</div>' +
+      '<div class="grid lg:grid-cols-2 gap-4 mt-4">' +
+      '<div><div class="text-[13px] font-bold mb-1.5">受影响面</div><dl class="rt-kv">' +
+      '<dt>触发配置</dt><dd><code class="mono">rtb.fallback.enabled = ' + RTw.esc(cfg.v || 'true') + '</code> ' + RTw.ev('application.yml:140-144') + '</dd>' +
+      '<dt>压测脚本</dt><dd><code class="mono">tools/bench_fallback.py</code> 的 <b>A 组正是这个模式</b> ' + RTw.ev('bench_fallback.py:20-29') + '</dd>' +
+      '<dt>波及消费组</dt><dd>' + GROUPS.join(' / ') + '（全局暂停/恢复，无法只停一组）</dd>' +
+      '<dt>恢复方式</dt><dd>改回 <code class="mono">true</code> 重启后仍需人工处理堆积分区；<b>代码里没有任何跳过毒丸消息的分支</b></dd>' +
+      '</dl></div>' +
+      '<div><div class="text-[13px] font-bold mb-1.5">原型侧的对应动作</div>' +
+      '<div class="rt-hint">需求文档要求：原型若提供「关闭兜底」按钮，必须同时提示可能把旁路消费打死。' +
+      '本页不提供该按钮 —— 该开关属于启动参数，不是运行时接口（' + RTw.ev('FR-G13/FR-G16 · §6.2 P11') + '）。' +
+      '<a class="underline" href="system.html">配置与故障演练见系统页</a>。</div>' +
+      '<div class="rt-alert warn mt-3"><span>◐</span><div>与「计费事件不可丢」并列时要讲清：不丢的<b>机制</b>有（acks=all + 手动 ack + 幂等 + 重投），' +
+      '但<b>可恢复性</b>没有兜住 —— 重投本身在坏消息上会变成死循环 → ' + RTw.ev('§11.2 Q2') + '。</div></div></div>' +
+      '</div>',
+      { right: RTw.ev('§11.1-1 · BidService:281,379-389 vs all-schema.sql:148,175') });
+  }
+
+  /* ---------------- 接口 / 错误码 ---------------- */
+  function apiCard() {
+    const mine = M.APIS.filter(a => a.page === 'P5');
+    const err4 = M.ERRORS.filter(e => e.http === 400);
+    return RTw.card('本页接口与错误分支', RTw.tag('done'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>方法</th><th>路径</th><th>用途</th><th>状态</th><th>说明</th></tr></thead><tbody>' +
+      mine.map(a => '<tr><td class="mono font-semibold">' + a.m + '</td><td class="mono">' + a.p + '</td><td>' + RTw.esc(a.use) + '</td>' +
+        '<td>' + RTw.tag(a.st) + '</td><td class="text-[12px]">' + RTw.esc(a.note || (a.st === 'done' ? '可直接对接（无鉴权）' : '代码中未发现')) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="text-[13px] font-bold mt-5 mb-2">错误态可测清单（本页只演示与 lag 相关的两条）</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>HTTP</th><th>msg</th><th>触发条件</th><th>证据</th></tr></thead><tbody>' +
+      err4.map(e => '<tr><td class="mono font-bold">' + e.http + '</td><td class="mono text-[12px]">' + RTw.esc(e.msg) + '</td>' +
+        '<td class="text-[12px]">' + RTw.esc(e.when) + '</td><td>' + RTw.ev(e.src) + '</td></tr>').join('') +
+      '<tr><td class="mono font-bold">500</td><td class="mono text-[12px]">服务内部错误</td>' +
+      '<td class="text-[12px]">AdminClient 异常（Kafka 未起）⇒ 前端显示「Kafka 不可达」</td><td>' + RTw.ev('GlobalExceptionHandler:86-91') + '</td></tr>' +
+      '</tbody></table></div>',
+      { right: RTw.ev('§7 接口清单 #8/#9/#10/#21 · §7 表尾错误码字典') });
+  }
+
+  /* ============================ 渲染 ============================ */
+  function render(state) {
+    document.getElementById('state-banner').innerHTML = RTw.stateBanner();
+    if (state === 'loading') {
+      document.getElementById('pg').innerHTML =
+        RTw.card('旁路监控台', RTw.tag('done'),
+          '<div class="rt-alert info mb-4"><span>◇</span><div>正在拉 <code class="mono">GET /admin/kafka/lag?group=' + RTw.esc(grp) + '</code>（AdminClient）…骨架占位，不发请求。</div></div>' +
+          '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>topic</th><th>partition</th><th>committed</th><th>end</th><th>lag</th><th>相对长度</th></tr></thead><tbody>' +
+          RTw.skeleton(3, 6) + '</tbody></table></div>',
+        { right: RTw.ev('§6.2 P5 · ConsumerAdminController:64-90') });
+      return;
+    }
+    document.getElementById('pg').innerHTML =
+      controlCard(state) + lagCard(state) + countsCard(state) + bufferCard(state) + tierCard() + riskCard() + apiCard();
+  }
+
+  /* ============================ 交互 ============================ */
+  document.getElementById('pg').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act;
+    if (act === 'pick') { grp = b.dataset.g; paramErr = null; render(RTw._cur); return; }
+    if (act === 'query') {
+      const v = (document.getElementById('grp-in').value || '').trim();
+      if (!v) { grp = ''; paramErr = true; render(RTw._cur); return; }
+      grp = v; paramErr = null; render(RTw._cur); return;
+    }
+    if (act === 'query-missing') { paramErr = true; render(RTw._cur); return; }
+    if (act === 'pause' || act === 'resume') {
+      const isPause = act === 'pause';
+      RTw.modal((isPause ? '确认暂停' : '确认恢复') + '全部消费容器 · ' + RTw.api('POST', '/admin/consumer/' + act),
+        '<div class="rt-alert ' + (isPause ? 'warn' : 'info') + '"><span>' + (isPause ? '⚠' : '◉') + '</span><div>' +
+        (isPause
+          ? '<b>全局粒度：将同时暂停三个消费组</b>（' + GROUPS.join(' / ') + '），无法只停一组（' + RTw.tag('new', 'FR-J3 需新增 ?group=') + '）。' +
+          '<div class="text-[12px] mt-1">暂停期间 <code class="mono">/bid</code> 仍 200、事件在 broker 堆积、lag 上涨；恢复后从已提交位点重放。' +
+          ' 若此时 <code class="mono">fallback.enabled=false</code> 且有 adId=null 的事件，重投会撞上 ' + RTw.ev('§11-1') + ' 的 NOT NULL 死循环。</div>'
+          : '恢复后三组从<b>已提交位点</b>重放，lag 回落，<code class="mono">billing_event / bid_stat_hourly / ad_freq</code> 行数追平（FR-J2）。') +
+        '<div class="mt-2">' + RTw.ev('ConsumerAdminController:52-62') + '</div></div></div>' +
+        '<div class="rt-hint mt-3">本按钮只切换本页渲染（' + (isPause ? 'lagNormal → lagPaused' : 'lagPaused → lagNormal') + '），不发起请求。</div>',
+        '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
+        '<button class="rt-btn ' + (isPause ? 'danger' : 'primary') + '" id="do-' + act + '">' + (isPause ? '确认暂停' : '确认恢复') + '</button>');
+      const c = document.getElementById('do-' + act);
+      if (c) c.onclick = () => {
+        paused = isPause;
+        lastAction = { code: 0, msg: 'ok', data: { status: isPause ? 'paused' : 'resumed' } };
+        RTw.closeModal(); render(RTw._cur);
+      };
+      return;
+    }
+  });
+
+  RTw.boot({
+    title: 'Kafka 旁路监控台',
+    crumb: [{ label: '数据与对账' }, { label: 'Kafka 旁路监控台' }],
+    subtitle: 'P5 演练台 · 暂停/恢复/lag 为已实现接口，三组落库计数缺接口',
+    state: 'done',
+    states: ['normal', 'loading', 'empty', 'error', 'new', 'perm'],
+    src: 'docs/requirements-v1-dev.md §5.5 模块 E · §5.10 模块 J · §6.2 P5 · §9.2 · §11.1-1',
+    onState: render
+  });
+})();
+</script>
+</body></html>

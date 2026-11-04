@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>项目概览 · RTB 实时竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="hero"></div>
+      <div id="body"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+(function () {
+  var M = window.MOCK, O = M.OVERVIEW;
+
+  RT.boot({
+    title: '项目概览 · 大盘',
+    crumb: [{ label: '演示主链路' }, { label: '项目概览' }],
+    subtitle: 'P0/P10 · 大盘图表依赖【建议新增】接口 GET /admin/stats/hourly',
+    state: 'partial',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'partial', 'new'],
+    src: 'docs/requirements-v1-dev.md §1 / §4 / §9.1 / §11'
+  });
+
+  /* ---------------- Hero（30 秒看懂） ---------------- */
+  document.getElementById('hero').innerHTML = '' +
+    '<section class="rt-card mb-5 overflow-hidden">' +
+    '  <div class="p-6" style="background:linear-gradient(120deg,#0d1330 0%,#1b2559 55%,#26327a 100%)">' +
+    '    <div class="flex items-center gap-2 mb-3">' +
+    '      <span class="rt-badge info">RTB · Real-Time Bidding</span>' +
+    '      <span class="rt-badge" style="background:rgba(255,255,255,.12);color:#cfd8f5;border-color:rgba(255,255,255,.2)">DSP 内核 · 广告主侧</span>' +
+    '      <span class="rt-badge" style="background:rgba(255,255,255,.12);color:#cfd8f5;border-color:rgba(255,255,255,.2)">CPM 口径出价</span>' +
+    '    </div>' +
+    '    <h2 class="text-white text-[20px] font-bold leading-snug">在 1 秒 SLA 内完成一次广告拍卖：' +
+    '      <span style="color:#9db4ff">候选检索 → 预算扣减 → 二价计费 → 事件旁路 / 明细落库</span></h2>' +
+    '    <p class="mt-2.5 text-[13px] leading-relaxed" style="color:#b9c6ec;max-width:1000px">' +
+    '      媒体每产生一次曝光机会，就向本引擎发一次 <code class="mono" style="color:#9db4ff">POST /bid</code>；引擎从 50 万条广告里按定向捞出候选、' +
+    '      按出价降序逐个用 <b style="color:#fff">Redis Lua 原子扣预算</b>，第一个扣成功者胜出，成交价取' +
+    '      <b style="color:#fff">二价（Vickrey）</b>。任何依赖故障都统一收敛到<b style="color:#fff">兜底广告</b>——绝不返回空、绝不请求失败。' +
+    '    </p>' +
+    '    <div class="mt-4 flex flex-wrap gap-2">' + O.stack.map(function (s) {
+          return '<span class="text-[11.5px] px-2.5 py-1 rounded-md mono" style="background:rgba(255,255,255,.09);color:#c9d5f5;border:1px solid rgba(255,255,255,.13)">' + s + '</span>';
+        }).join('') + '</div>' +
+    '  </div>' +
+    '  <div class="rt-card-bd">' +
+    '    <div class="rt-flow">' + O.flow.map(function (f, i) {
+          return (i ? '<span class="rt-flow-arrow">→</span>' : '') +
+            '<div class="rt-flow-node"><div class="t">' + f.n + ' ' + RT.esc(f.t) + ' ' + RT.tag(f.tag) + '</div>' +
+            '<div class="d">' + RT.esc(f.d) + '</div></div>';
+        }).join('') + '</div>' +
+    '    <div class="rt-hint mt-3">链路第 ③ 步之后分叉为两条<b>互不阻塞</b>的管道：' +
+    '      <b>计费事件走 Kafka（不可丢）</b>，<b>竞价明细走本地有界队列（可丢可采样）</b>——按「丢了有没有业务后果」分级，这是本项目最核心的取舍。' +
+    '      <span class="ml-1">' + RT.ev('BidDetailBuffer:32-33 · requirements §5.6') + '</span></div>' +
+    '  </div></section>';
+
+  /* ---------------- 状态机 ---------------- */
+  RT.onState(function (k) {
+    var b = document.getElementById('body');
+    if (k === 'loading') { b.innerHTML = loadingView(); return; }
+    if (k === 'empty')   { b.innerHTML = emptyView();  return; }
+    if (k === 'error')   { b.innerHTML = errorView();  return; }
+    if (k === 'perm')    { b.innerHTML = permView();   return; }
+    var cards = [kpiView(), pillarsView(), formulaView(), dashboardView(), tagsView(), conflictView(), startView(), pitchView()];
+    if (k === 'partial') cards = [RT.card('部分实现视图 · 大盘缺数据', RT.tag('partial'), partialNote()) ].concat(cards);
+    if (k === 'new')     cards = [RT.card('需新增接口视图 · 本页大盘不可实现', RT.tag('new'), newNote()) ].concat(cards);
+    b.innerHTML = cards.join('');
+    if (k === 'normal' || k === 'partial' || k === 'new') drawChart();
+  });
+
+  /* ---------------- KPI ---------------- */
+  function kpiView() {
+    var c = O.counts;
+    var kpis = [
+      { k: '现有 HTTP 接口', v: c.apiExisting, s: 'done', n: '含 4 个 actuator' },
+      { k: '需后端补接口', v: c.apiProposed, s: 'new', n: 'P7–P11 全部依赖' },
+      { k: '数据表', v: c.tables, s: 'done', n: '4 主链路 + 3 旁路' },
+      { k: 'Kafka 消费组', v: c.consumerGroups, s: 'done', n: '共用 processed_event 去重' },
+      { k: '熔断资源', v: c.breakerResources, s: 'done', n: 'DB / Redis 各自独立' },
+      { k: '原型页面', v: c.pages, s: 'partial', n: '6 可直接开发 · 5 需补接口' }
+    ];
+    return RT.card('项目规模与实现度', '<span class="flex-1"></span>' + RT.ev('requirements §1.3 / §7 / §8.1'),
+      '<div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">' + kpis.map(function (x) {
+        return '<div class="rounded-lg border border-[#e4e8f2] p-3.5">' +
+          '<div class="text-[11px] text-[#66709a] font-semibold">' + RT.esc(x.k) + '</div>' +
+          '<div class="num text-[26px] font-bold leading-tight mt-0.5" style="color:#1b2559">' + x.v + '</div>' +
+          '<div class="mt-1">' + RT.tag(x.s) + '</div>' +
+          '<div class="text-[11px] text-[#8a93b3] mt-1 leading-snug">' + RT.esc(x.n) + '</div></div>';
+      }).join('') + '</div>');
+  }
+
+  /* ---------------- 设计支柱 ---------------- */
+  function pillarsView() {
+    return RT.card('六条设计主张（本项目区别于通用后台的地方）', RT.tag('done', '均可追溯到代码'),
+      '<div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">' + O.pillars.map(function (p) {
+        return '<div class="rounded-lg border border-[#e4e8f2] p-4 hover:border-[#c3cdea] transition">' +
+          '<div class="flex items-center gap-2"><div class="font-bold text-[14px]">' + RT.esc(p.t) + '</div>' + RT.tag(p.tag) + '</div>' +
+          '<div class="rt-hint mt-2">' + RT.esc(p.d) + '</div></div>';
+      }).join('') + '</div>' +
+      '<div class="rt-hint mt-3">里程碑编号 <b>M1…M9</b> 是一条 <b>A/B 证据链</b>：项目里许多配置开关（<code class="mono">fallback.enabled</code> / ' +
+      '<code class="mono">fallback.force</code> / <code class="mono">detail.sync-insert</code> / <code class="mono">circuit-breaker.impl</code>）' +
+      '的存在目的是<b>刻意回退到优化前</b>以产出对照值，不是遗留代码。<span class="ml-1">' + RT.ev('requirements §5.9 FR-I7') + '</span></div>');
+  }
+
+  /* ---------------- 二价公式 ---------------- */
+  function formulaView() {
+    var sc = M.BID_SCENARIOS[0].resp;
+    var first = sc.topCandidates[0], second = sc.topCandidates[1];
+    return RT.card('二价计费（Vickrey）+ fall-through', RT.badge('info', 'priceMode=1'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+      '  <div>' +
+      '    <pre class="rt-pre"><span class="c">// BidService.java:205-208（降序候选列表）</span>\n' +
+      'secondBid = (i + 1 &lt; n) ? bid[i+1] : bid[i];   <span class="c">// 只剩一个候选 ⇒ 次高=自身</span>\n' +
+      'payPrice  = <span class="k">min</span>(bid[i], secondBid + <span class="n">0.01</span>);   <span class="c">// 0.01 = rtb.min-increment</span></pre>' +
+        '    <div class="rt-hint mt-2">胜出者 = 沿出价降序<b>第一个预算充足</b>的候选；余额不足的高价者被跳过并后台标 <code class="mono">status=3</code>。' +
+        '断言 <code class="mono">payPrice ≤ winner.bid</code> 恒成立。</div>' +
+      '  </div>' +
+      '  <div class="rounded-lg border border-[#e4e8f2] p-4">' +
+        '<div class="text-[12px] font-bold text-[#4a5378] mb-2">实测样例（取上方正常场景）</div>' +
+        tableRow('胜出者出价 bid', first.bid, '#1b2559') +
+        tableRow('次高出价 secondBid', second.bid, '#66709a') +
+        tableRow('理论二价 = 次高 + 0.01', second.bid + 0.01, '#66709a') +
+        '<div class="border-t border-[#e4e8f2] my-2"></div>' +
+        tableRow('实际成交价 payPrice', sc.payPrice, '#0c7a63') +
+        '<div class="flex justify-between text-[13px] mt-1"><span class="font-bold">广告主省下</span>' +
+        '<span class="num font-bold" style="color:#0c7a63">' + (first.bid - sc.payPrice).toFixed(4) + ' 元/次展示</span></div>' +
+        '<div class="rt-alert warn mt-3"><span>⚠</span><div><b>演示数据陷阱（§11-2c）</b>：' + seedDegenerateNote() + '</div></div>' +
+      '  </div>' +
+      '</div>');
+  }
+
+  /* seed-demo 是否会让二价退化成「折扣恒为 0」（附录 C 实测结论） */
+  function seedDegenerateNote() {
+    var all = M.SEED.cheatSheet.length;
+    var bad = M.SEED.cheatSheet.filter(function (g) { return g.degenerate; }).length;
+    return '若灌的是 <code class="mono">sql/seed-demo.sql</code>（200 条），实测 <b>' + bad + '/' + all +
+      '</b> 个定向三元组内 5 条候选的 <code class="mono">bid</code> 完全相同 ⇒ ' +
+      '<code class="mono">payPrice = min(bid, bid+0.01) = bid</code>，<b>折扣恒为 0.0000</b>，二价退化成一价。' +
+      '本页上方正常场景改用 <code class="mono">tools/gen_ad_data.py</code> 的对数正态长尾出价形态，折扣才看得见。';
+  }
+  function tableRow(k, v, c) {
+    return '<div class="flex justify-between text-[13px] py-1"><span class="text-[#66709a]">' + RT.esc(k) + '</span>' +
+      '<span class="num font-semibold" style="color:' + c + '">' + Number(v).toFixed(4) + '</span></div>';
+  }
+
+  /* ---------------- 大盘（需新增接口） ---------------- */
+  function dashboardView() {
+    return RT.card('近 12 小时曝光 / 消耗大盘', RT.tag('new', '需新增接口 GET /admin/stats/hourly') +
+      '<span class="flex-1"></span>' + RT.ev('bid_stat_hourly(stat_hour, ad_id, impressions, spend)'),
+      '<div class="grid lg:grid-cols-[1fr_300px] gap-5">' +
+      '  <div>' +
+      '    <div id="chart" class="rt-scroll-x"></div>' +
+      '    <div class="rt-legend mt-3"><span><b style="color:#2b3a8f">▬</b> 曝光数 impressions</span>' +
+      '      <span><b style="color:#0c7a63">▬</b> 消耗 spend（元）</span>' +
+      '      <span class="text-[#b3261e]">※ 数值为演示 mock，非实测</span></div>' +
+      '  </div>' +
+      '  <div class="space-y-3">' +
+      '    <div class="rounded-lg border border-[#e4e8f2] p-3.5"><div class="text-[11px] font-bold text-[#4a5378] mb-2">关键 SLA 与阈值</div>' +
+      O.metrics.map(function (m) {
+        return '<div class="flex items-center justify-between gap-2 text-[12px] py-1">' +
+          '<span class="text-[#66709a]">' + RT.esc(m.k) + '</span>' +
+          '<span class="flex items-center gap-1.5"><span class="num font-bold">' + RT.esc(m.v) + '</span>' + RT.tag(m.s) + '</span></div>';
+      }).join('') +
+      '      <div class="rt-hint mt-2 pt-2 border-t border-[#eef1f8]">P99 与实测吞吐标 “—” 是<b>刻意的</b>：' +
+      '后端缺 <code class="mono">micrometer-registry-prometheus</code>、无 <code class="mono">MeterRegistry</code> 埋点 ⇒ 不编造数字（§11-7）。</div>' +
+      '    </div>' +
+      '    <div class="rt-alert info"><span>ⓘ</span><div>数据分级大盘口径：兜底事件 <code class="mono">ad_id=999999 / advertiser_id=0</code> 会被计入曝光，' +
+      '汇总须显式剔除（FR-H6）。</div></div>' +
+      '  </div>' +
+      '</div>');
+  }
+
+  function drawChart() {
+    var el = document.getElementById('chart'); if (!el) return;
+    var H = M.HOURLY, W = 720, HH = 170, P = 26;
+    var maxI = Math.max.apply(null, H.impressions), maxS = Math.max.apply(null, H.spend);
+    var pts = H.spend.map(function (v, i) {
+      return (P + i * (W - 2 * P) / (H.spend.length - 1)).toFixed(1) + ',' + (HH - P - (v / maxS) * (HH - 2 * P)).toFixed(1);
+    }).join(' ');
+    var bars = H.impressions.map(function (v, i) {
+      var x = P + i * (W - 2 * P) / (H.impressions.length - 1);
+      var h = (v / maxI) * (HH - 2 * P);
+      return '<rect x="' + (x - 12) + '" y="' + (HH - P - h) + '" width="24" height="' + h + '" rx="2" fill="#2b3a8f" opacity="0.82"><title>' +
+        RT.esc(H.hours[i]) + ' 曝光 ' + v + ' · 消耗 ' + H.spend[i] + ' 元</title></rect>';
+    }).join('');
+    el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + HH + '" width="100%" height="' + HH + '" role="img" aria-label="小时大盘">' +
+      [0.25, 0.5, 0.75, 1].map(function (g) {
+        var y = HH - P - g * (HH - 2 * P);
+        return '<line x1="' + P + '" y1="' + y + '" x2="' + (W - P) + '" y2="' + y + '" class="rt-grid"/>';
+      }).join('') + bars +
+      '<polyline points="' + pts + '" class="rt-line2"/>' +
+      H.hours.map(function (t, i) {
+        var x = P + i * (W - 2 * P) / (H.hours.length - 1);
+        return '<text x="' + x + '" y="' + (HH - 8) + '" font-size="9.5" fill="#8a93b3" text-anchor="middle">' + t + '</text>';
+      }).join('') +
+      '<text x="' + P + '" y="14" font-size="10" fill="#8a93b3">曝光（柱） / 消耗（虚线，元）</text></svg>';
+  }
+
+  /* ---------------- 实现度统计 ---------------- */
+  function tagsView() {
+    var t = O.tagCounts, sum = t.done + t.partial + t.new;
+    function bar(k, label, v, color) {
+      return '<div class="flex items-center gap-3 text-[12.5px]"><span style="width:88px;color:#4a5378;font-weight:600">' + label + '</span>' +
+        '<div class="flex-1 h-5 rounded bg-[#eef1f8] overflow-hidden"><div style="width:' + (v / sum * 100).toFixed(1) + '%;height:100%;background:' + color + '"></div></div>' +
+        '<span class="num font-bold" style="width:46px;text-align:right">' + v + '</span></div>';
+    }
+    return RT.card('需求文档功能点状态分布（' + sum + ' 条标注）', RT.ev('requirements §5–§7 全量统计'),
+      '<div class="space-y-2.5">' +
+      bar('done', '已实现', t.done, '#0c7a63') +
+      bar('partial', '部分实现', t.partial, '#d19a26') +
+      bar('new', '建议新增', t.new, '#9c2b8f') +
+      '</div><div class="rt-hint mt-3">原型共 11 个页面：<b>6 个可直接基于现有接口开发</b>（概览 · 竞价模拟 · 广告列表 · 详情编辑 · 定向配置 · Kafka 台），' +
+      '<b>5 个需后端补接口</b>（预算 · 对账 · 明细 · 大盘 · 韧性演练）。本页大盘即属后者。</div>');
+  }
+
+  /* ---------------- 冲突 ---------------- */
+  function conflictView() {
+    var order = { P0: 0, P1: 1, P2: 2 };
+    var rows = M.CONFLICTS.slice().sort(function (a, b) { return order[a.level] - order[b.level]; });
+    return RT.card('冲突与待确认（评审必读 Top ' + rows.length + '）', RT.badge('err', 'P0 阻断演示') +
+      '<span class="flex-1"></span>' + RT.ev('requirements §11'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+      '<th style="width:64px">级别</th><th style="width:78px">编号</th><th>问题</th><th style="width:280px">证据</th></tr></thead><tbody>' +
+      rows.map(function (c) {
+        return '<tr><td>' + RT.badge(c.level === 'P0' ? 'err' : c.level === 'P1' ? 'partial' : 'muted', c.level) + '</td>' +
+          '<td class="mono text-[12px]">' + RT.esc(c.id) + '</td>' +
+          '<td><div class="font-semibold text-[13px]">' + RT.esc(c.title) + '</div>' +
+          '<div class="rt-hint mt-1">' + RT.esc(c.detail) + '</div></td>' +
+          '<td class="mono text-[11px] text-[#7b85a8]">' + RT.esc(c.ev) + '</td></tr>';
+      }).join('') + '</tbody></table></div>');
+  }
+
+  /* ---------------- 快速开始 ---------------- */
+  function startView() {
+    var steps = [
+      { t: '1 · 起中间件', d: 'docker compose up -d（MySQL 8.0 / Redis 7 / Kafka 3.7 KRaft，容器名带 rtb2- 前缀）', e: 'docker-compose.yml:33,73,112' },
+      { t: '2 · 建表 + 造数', d: 'mysql -uroot rtb < sql/all-schema.sql；再灌 seed-demo.sql（200 条）或 gen_ad_data.py（50 万条）', e: 'requirements §5.9 FR-I1/I2/I3' },
+      { t: '3 · 启动应用', d: '必须 JDK 17。JAVA_HOME 指向 JDK 25 会因 Lombok 1.18.30 不生成 getter 而编译失败', e: '本会话实测：JDK25 失败 / ms-17.0.18 通过' },
+      { t: '4 · 首次竞价', d: 'POST /bid，参数请照竞价模拟页的「附录 C 速查表」选，否则 87.5% 组合直接兜底', e: 'requirements 附录 C' }
+    ];
+    return RT.card('跑通四步', RT.tag('done', '本会话已验证第 3 步编译'),
+      '<div class="grid md:grid-cols-2 xl:grid-cols-4 gap-3">' + steps.map(function (s) {
+        return '<div class="rounded-lg border border-[#e4e8f2] p-4"><div class="font-bold text-[13.5px]" style="color:#1b2559">' + RT.esc(s.t) + '</div>' +
+          '<div class="rt-hint mt-1.5">' + RT.esc(s.d) + '</div><div class="mt-2">' + RT.ev(s.e) + '</div></div>';
+      }).join('') + '</div>');
+  }
+
+  /* ---------------- 面试话术 ---------------- */
+  function pitchView() {
+    return RT.card('这段项目一句话怎么说', RT.badge('info', '可直接用于简历 / 开场'),
+      '<blockquote class="rounded-lg border-l-[3px] p-4 text-[14px] leading-relaxed" ' +
+      'style="border-color:var(--ink-600);background:#f4f7ff;color:#23306b">' +
+      '「我把一个 <b>RTB 实时竞价引擎内核</b>做成了可验证的 A/B 证据链：主链路在 <b>1 秒 SLA</b> 内完成' +
+      '<b>候选检索 → Redis Lua 原子扣预算 → Vickrey 二价计费</b>；按『丢了有没有业务后果』做<b>数据分级</b>——' +
+      '计费事件走 <b>Kafka acks=all + 幂等去重</b>不可丢，竞价明细走<b>本地有界队列攒批（500 条 / 200ms）</b>可丢；' +
+      '韧性上做了<b>按依赖分粒度的熔断</b>（DB / Redis 各一个 Sentinel 资源，慢调用比例模式）与<b>三级兜底收敛</b>，' +
+      '并把超时全部下沉到驱动层（SQL hint 800ms + MyBatis 1s + socketTimeout 3s + Lettuce 200ms）。' +
+      '配套这套原型能从需求文档逐条回溯到代码证据。」</blockquote>' +
+      '<div class="rt-hint mt-3">配套的三个必问深挖点：' +
+      '<b>①为什么不用异常比例熔断</b>（故障形态是「变慢」不是「快速报错」，慢调用比例语义天然对齐）；' +
+      '<b>②为什么明细不走 Kafka</b>（可丢数据没必要为它承担 broker 依赖与延迟）；' +
+      '<b>③M7 为什么把 status 回写挪出计费相位</b>（内嵌 MySQL 写会污染 billCostMs 并误开 Redis 熔断器 —— 职责错乱）。</div>');
+  }
+
+  /* ---------------- 其它状态视图 ---------------- */
+  function loadingView() {
+    return RT.card('加载中（骨架占位）', RT.badge('muted', '主链路最坏 ~1s（deadline）'),
+      '<div class="space-y-3">' +
+      '<div class="rt-sk" style="height:22px;width:38%"></div>' +
+      '<div class="grid md:grid-cols-6 gap-3">' + Array.apply(null, Array(6)).map(function () {
+        return '<div class="rounded-lg border border-[#eef1f8] p-3.5"><div class="rt-sk" style="width:70%"></div>' +
+          '<div class="rt-sk mt-2" style="height:24px;width:45%"></div><div class="rt-sk mt-2" style="width:85%"></div></div>';
+      }).join('') + '</div>' +
+      '<div class="rt-sk" style="height:170px"></div></div>' +
+      '<div class="rt-hint mt-3">原型的 loading 兜底阈值建议 1500ms（> 链路 1000ms deadline），超阈值展示「已超出 SLA 预算，可能被兜底」而非无限转圈。</div>');
+  }
+  function emptyView() {
+    return RT.card('空态：大盘无数据', RT.tag('new', '依赖 GET /admin/stats/hourly'),
+      '<div class="rt-empty"><div class="ic">— — —</div>' +
+      '<div class="mt-2 text-[14px] font-semibold text-[#4a5378]">近 12 小时无任何竞价事件</div>' +
+      '<div class="text-[12px] mt-1 max-w-[520px] mx-auto">两种成因需在 UI 上区分：' +
+      '<b>①从未产生流量</b>（<code class="mono">bid_stat_hourly</code> 空表）；' +
+      '<b>②消费组积压未落库</b>（Kafka 有 lag，去 <a class="underline" href="kafka.html">旁路监控台</a> 看）。</div></div>');
+  }
+  function errorView() {
+    return RT.card('错误态', RT.badge('err', 'HTTP 500'),
+      '<div class="rt-alert err"><span>⚠</span><div class="flex-1"><b>服务内部错误</b>' +
+      '<div class="mono text-[12px] mt-1.5">{ "code": 500, "msg": "服务内部错误" }</div>' +
+      '<div class="mt-2 text-[12.5px]">后端 <code class="mono">GlobalExceptionHandler:86-91</code> 刻意不把异常细节透出，' +
+      '所以<b>前端拿不到原因</b>。产品决策：大盘类页面必须自带「requestId + 时间戳」以便运维去日志侧检索；' +
+      '本页当前<b>没有</b>链路 traceId（§9.4【建议新增】）。</div></div></div>' +
+      '<div class="mt-3">' + RT.ev('requirements §7 错误码字典') + '</div>');
+  }
+  function permView() {
+    return RT.card('未登录 / 权限不足（模拟态）', RT.tag('new', '后端无鉴权'),
+      '<div class="rt-alert warn"><span>🔒</span><div class="flex-1">' +
+      '<b>当前后端不存在 401 / 403</b>：无 <code class="mono">spring-boot-starter-security</code> 依赖、无拦截器与过滤器' +
+      '（全项目 grep <code class="mono">WebMvcConfigurer / OncePerRequestFilter / HandlerInterceptor / CrossOrigin</code> 均 0 命中）⇒ 所有接口匿名可调。' +
+      '<div class="mt-2">若产品决定加登录：<b>广告主只能改自己的广告</b>这条隔离目前也缺失——' +
+      '<code class="mono">advertiserId</code> 只是列表筛选条件，不传即可看全量。此视图为决策后的占位形态，非当前行为。</div></div></div>');
+  }
+  function partialNote() {
+    return '<div class="text-[13px] leading-relaxed">本页「大盘」区块依赖的聚合表 <code class="mono">bid_stat_hourly</code> <b>已存在且被 hourly-preagg 消费组真实写入</b>，' +
+      '但<b>没有只读接口</b>；其余 KPI / 主张 / 冲突卡的数据均来自需求文档，可即时实现。' +
+      '<div class="mt-2">' + RT.ev('FR-E10 · requirements §6.2 P10') + '</div></div>';
+  }
+  function newNote() {
+    return '<div class="text-[13px] leading-relaxed">本页若要在真实系统里跑通，后端需先补：' +
+      '<ul class="mt-2 space-y-1">' +
+      '<li class="flex gap-2">' + RT.tag('new') + '<code class="mono">GET /admin/stats/hourly</code> 小时大盘</li>' +
+      '<li class="flex gap-2">' + RT.tag('new') + '<code class="mono">GET /admin/bid-log</code> 明细查询（本页下钻入口）</li>' +
+      '<li class="flex gap-2">' + RT.tag('new') + '<code class="mono">GET /admin/breaker</code> 熔断状态（本页韧性摘要）</li>' +
+      '<li class="flex gap-2">' + RT.tag('partial') + '<code class="mono">/actuator/prometheus</code> 配置已暴露但缺依赖 ⇒ 实际 404</li>' +
+      '</ul></div>';
+  }
+})();
+</script>
+</body>
+</html>

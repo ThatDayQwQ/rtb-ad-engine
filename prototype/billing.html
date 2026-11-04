@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>花费与账单 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .k4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 1200px) { .k4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi-v { font-size: 25px; font-weight: 600; letter-spacing: -.5px; }
+  .kpi-v small { font-size: 12px; font-weight: 400; color: var(--ink-3); margin-left: 3px; }
+  .pill { display: inline-flex; align-items: center; font-size: 12px; padding: 1px 8px; border-radius: 10px; }
+  .pill.ok { background: var(--ok-bg); color: #00845a; border: 1px solid var(--ok-line); }
+  .pill.plain { background: #f4f6fa; color: var(--ink-2); border: 1px solid var(--line); }
+  .pill.warn { background: var(--warn-bg); color: #96600a; border: 1px solid var(--warn-line); }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
+  .bar-cell { width: 96px; }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var M = window.MOCK, B = M.BILLING;
+
+  RT.boot({ page: 'billing', title: '花费与账单', crumb: '广告主控制台 /', mount: 'page' });
+  RT.onState(render);
+
+  function card(c) {
+    var v = c.unit === '%' ? RT.pct(c.value) : RT.money(c.value, 2);
+    return '<div class="rt-kpi">' +
+      '<div class="rt-kpi-l">' + RT.esc(c.label) + RT.badge(c.st, c.ev) + '</div>' +
+      '<div class="kpi-v rt-num">' + v + (c.unit === '%' ? '' : '<small>' + RT.esc(c.unit) + '</small>') + '</div>' +
+      '</div>';
+  }
+
+  function pill(s) {
+    var m = M.AD_STATUS[s];
+    return '<span class="pill ' + m.color + '">' + RT.esc(m.label) + '</span>';
+  }
+
+  function budgetTable() {
+    var rows = B.budgets.map(function (b) {
+      return '<tr>' +
+        '<td>' + RT.esc(b.name) + '<div class="rt-hint">计划 ID ' + b.id + '</div></td>' +
+        '<td>' + pill(b.status) + '</td>' +
+        '<td class="n rt-num">' + RT.money(b.budget) + '</td>' +
+        '<td class="n rt-num">' + RT.money(b.cost) + '</td>' +
+        '<td class="n"><div class="rt-bar bar-cell" style="display:inline-block;vertical-align:middle">' +
+          '<i class="' + (b.used >= 90 ? 'warn' : '') + '" style="width:' + Math.min(100, b.used) + '%"></i></div>' +
+          ' <span class="rt-num">' + RT.pct(b.used, 1) + '</span></td>' +
+        '<td class="n rt-num">' + RT.money(b.left) + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:760px"><thead><tr>' +
+      '<th>计划</th><th style="width:96px">状态</th><th class="n" style="width:104px">日预算</th>' +
+      '<th class="n" style="width:104px">已消耗</th><th class="n" style="width:150px">预算使用率</th>' +
+      '<th class="n" style="width:104px">剩余可用</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function billTable() {
+    var rows = B.rows.map(function (r) {
+      return '<tr>' +
+        '<td class="mono">' + RT.esc(r.tsText) + '</td>' +
+        '<td class="mono">' + RT.esc(r.eventId) + '</td>' +
+        '<td>' + RT.esc(r.plan) + '<div class="rt-hint">计划 ID ' + r.adId + '</div></td>' +
+        '<td class="n rt-num">' + RT.money(r.payPrice, 4) + '</td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:640px"><thead><tr>' +
+      '<th style="width:180px">扣费时间</th><th style="width:140px">账单编号</th><th>计划</th>' +
+      '<th class="n" style="width:120px">扣费金额</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="rt-card-b" style="display:flex;align-items:center;font-size:12px;color:var(--ink-2)">' +
+      '<span>今日累计扣费 <b class="rt-num">' + RT.money(B.totalToday) + '</b> 元</span>' +
+      '<span style="margin-left:auto" class="rt-hint">同一笔竞价只会入账一次</span></div>';
+  }
+
+  function normal() {
+    return '<div class="k4 mb16">' + B.cards.map(card).join('') + '</div>' +
+
+      '<div class="rt-alert info mb16"><b>账单怎么来的</b><span>' +
+      '每次竞价成交后，系统按二价规则算出实际扣费并记录一笔账单；' +
+      '同一笔竞价即使被重复处理，也只会入账一次。计划当日消耗达到日预算后自动停止投放，次日恢复。</span></div>' +
+
+      '<div class="rt-card mb16">' +
+        '<div class="rt-card-h"><span class="rt-card-t">计划预算与消耗</span>' +
+        RT.badge('partial', '日预算可直接读取；已消耗与剩余需要聚合查询接口，当前为演示值') + '</div>' +
+        '<div class="rt-card-b tight">' + budgetTable() + '</div></div>' +
+
+      '<div class="rt-card">' +
+        '<div class="rt-card-h"><span class="rt-card-t">扣费流水</span>' +
+        RT.badge('partial', '每笔扣费都已记录入库，缺一个查询接口') +
+        '<span class="rt-card-tools rt-hint">最近 8 笔</span></div>' +
+        '<div class="rt-card-b tight">' + billTable() + '</div></div>';
+  }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="k4 mb16">' + [0, 1, 2, 3].map(function () {
+        return '<div class="rt-kpi"><div class="rt-sk" style="width:48%"></div>' +
+          '<div class="rt-sk" style="width:62%;height:25px;margin-top:10px"></div></div>';
+      }).join('') + '</div>' +
+        '<div class="rt-card"><div class="rt-card-b tight"><table class="rt-tbl"><tbody>' +
+        RT.skeleton(6, 5) + '</tbody></table></div></div>';
+      return;
+    }
+
+    if (state === 'empty') {
+      host.innerHTML = '<div class="k4 mb16">' + B.cards.map(function (c) {
+        return '<div class="rt-kpi"><div class="rt-kpi-l">' + RT.esc(c.label) + RT.badge(c.st, c.ev) + '</div>' +
+          '<div class="kpi-v rt-num" style="color:var(--ink-3)">—</div></div>';
+      }).join('') + '</div>' +
+        RT.emptyBox('今天还没有产生花费',
+          '计划开始投放并有广告展示后，这里会显示消耗汇总与每一笔扣费明细。');
+      return;
+    }
+
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('账单加载失败',
+        '服务返回「系统繁忙，请稍后重试」，请稍后重新加载。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+
+    host.innerHTML = normal();
+  }
+})();
+</script>
+</body>
+</html>

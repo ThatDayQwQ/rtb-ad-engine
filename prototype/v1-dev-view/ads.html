@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>广告列表 · RTB 实时竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="body"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+(function () {
+  const M = window.MOCK;
+  const ROWS = M.ADS.length + 6;          // 演示分页：把 mock 行重复填充到 12 行
+  let query = { advertiserId: '', status: '', titleLike: '', pageNum: 1, pageSize: 20 };
+  let pending = null;                      // 待确认的操作
+
+  RT.boot({
+    title: '广告列表',
+    crumb: [{ label: '投放管理' }, { label: '广告列表' }],
+    subtitle: 'P2 · GET /admin/ad 真实存在，本页可 100% 对接后端',
+    state: 'done',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'partial', 'new'],
+    src: 'docs/requirements-v1-dev.md §5.1 FR-A7/A8/A13/A14 · §6.2 P2 · 附录 B'
+  });
+
+  RT.onState(function (k) {
+    const b = document.getElementById('body');
+    if (k === 'loading') { b.innerHTML = filterCard() + tableShell(skeletonBody()); return; }
+    if (k === 'error')   { b.innerHTML = filterCard() + tableShell(errBody()) + errNote(); return; }
+    if (k === 'perm')    { b.innerHTML = permCard() + filterCard() + tableShell(bodyHtml(applyFilter())); return; }
+    let head = '';
+    if (k === 'empty')   { head = RT.card('空态：筛选命中 0 行', RT.tag('done', '接口正常'), emptyExplainer()); }
+    if (k === 'partial') { head = notePartial(); }
+    if (k === 'new')     { head = noteNew(); }
+    const rows = k === 'empty' ? [] : applyFilter();
+    b.innerHTML = head + filterCard() + tableShell(bodyHtml(rows)) + (k === 'empty' ? '' : pagerHtml(rows.length));
+    bind();
+  });
+
+  /* ---------------- 数据准备 ---------------- */
+  function allRows() {
+    const out = [];
+    for (let i = 0; i < 12; i++) {
+      const base = M.ADS[i % M.ADS.length];
+      out.push(Object.assign({}, base, { id: base.id + (i >= M.ADS.length ? 1000 * Math.floor(i / M.ADS.length) : 0) }));
+    }
+    return out;
+  }
+
+  function applyFilter() {
+    return allRows().filter(function (r) {
+      if (query.advertiserId && String(r.advertiserId) !== String(query.advertiserId)) return false;
+      if (query.status && String(r.status) !== String(query.status)) return false;
+      if (query.titleLike && r.title.indexOf(query.titleLike) < 0) return false;
+      return true;
+    });
+  }
+
+  /* ---------------- 筛选区 ---------------- */
+  function filterCard() {
+    const tabs = M.ENUMS.adStatus;
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">筛选与状态页签</h2>${RT.api('GET', '/admin/ad')} ${RT.tag('done')}
+        <span class="flex-1"></span>${RT.ev('AdQuery:21-49 · AdMapper.xml:95-128')}</div>
+      <div class="rt-card-bd">
+        <div class="flex gap-2 flex-wrap mb-4">
+          <button class="rt-btn sm ${!query.status ? 'primary' : ''}" data-status="">全部状态</button>
+          ${tabs.map(function (t) {
+            return `<button class="rt-btn sm ${String(query.status) === String(t.v) ? 'primary' : ''}" data-status="${t.v}">
+              ${t.v} · ${RT.esc(t.label)}</button>`;
+          }).join('')}
+          <span class="rt-hint self-center ml-2">页签值即 <code class="mono">status</code> 参数；3=已耗尽为<b>系统状态</b>，
+            外部 PUT 指定会得到 400（FR-A13）</span>
+        </div>
+        <div class="grid md:grid-cols-4 gap-4">
+          ${field('advertiserId', '广告主 ID', '<input class="rt-input mono" id="q-adv" value="' + RT.esc(query.advertiserId) + '" placeholder="如 36">',
+            '主入口 · 已有 <code class="mono">idx_adv</code>（§11-4：注释说无索引，实际 all-schema.sql:58 已建）')}
+          ${field('titleLike', '标题模糊', '<input class="rt-input" id="q-title" value="' + RT.esc(query.titleLike) + '" placeholder="创意标题">',
+            '后端 <code class="mono">LIKE CONCAT(\'%\',?,' + '\'%\')</code>；⚠ 输入的 % 与 _ 会被当通配符（FR-A9）')}
+          ${field('pageSize', '每页条数', '<input class="rt-input mono" id="q-size" type="number" min="1" max="200" value="' + query.pageSize + '">',
+            '1~200，超出返回 400「不应超过 200」')}
+          <div class="rt-field"><label>&nbsp;</label>
+            <div class="flex gap-2"><button class="rt-btn primary flex-1" id="q-go">查询</button>
+            <button class="rt-btn" id="q-rs">重置</button></div>
+            <div class="rt-hint mt-1.5">绑定校验失败抛 <code class="mono">BindException</code>（父类，覆盖 query 与 body 两种场景）</div>
+          </div>
+        </div>
+      </div>
+    </section>`;
+  }
+  function field(id, label, input, hint) {
+    return `<div class="rt-field"><label>${label}</label>${input}<div class="rt-hint mt-1.5">${hint}</div></div>`;
+  }
+
+  /* ---------------- 表格 ---------------- */
+  function tableShell(bodyInner) {
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">广告列表</h2>${RT.tag('done')}
+        <span class="flex-1"></span>
+        <button class="rt-btn primary sm" onclick="location.href='ads-detail.html?mode=create'">＋ 新建广告</button>
+        ${RT.ev('列 = entity/Ad.java 全 10 字段，不多不少')}</div>
+      <div class="rt-card-bd">
+        <div class="rt-alert info mb-4"><span>ⓘ</span><div><b>本页不含「定向摘要」列</b>：
+          列表接口 <code class="mono">selectPage</code> 只返回 ad 本体的 10 个字段，<b>不返回 targets</b>
+          （<code class="mono">AdMapper.xml:121-128</code>）。若产品需要该列，只能逐行调详情（N+1）或新增批量接口 ⇒
+          <a class="underline" href="targeting.html">定向条件请进「定向条件配置」页</a>。</div></div>
+        <div class="rt-scroll-x"><table class="rt-tbl">
+          <thead><tr>
+            <th>id</th><th>advertiserId</th><th>title</th><th>creativeUrl</th><th>categoryCode</th>
+            <th class="n">bid<br><span class="font-normal text-[10px]">DECIMAL(10,4)</span></th>
+            <th class="n">dailyBudget<br><span class="font-normal text-[10px]">DECIMAL(12,2)</span></th>
+            <th>status</th><th>createdAt</th><th>updatedAt</th><th style="width:210px">操作</th>
+          </tr></thead>
+          <tbody>${bodyInner}</tbody>
+        </table></div>
+      </div>
+    </section>`;
+  }
+
+  function bodyHtml(rows) {
+    if (!rows.length) {
+      const filtered = !!(query.advertiserId || query.status || query.titleLike);
+      return RT.emptyRow(11,
+        filtered ? '当前筛选条件下无广告' : '库里还没有任何广告',
+        filtered
+          ? '接口返回 code=0 · total=0 · list=[]。这是<b>筛选无结果</b>，应给出「清除筛选」而非只说暂无数据。'
+          : '新装环境只建表未灌数（<code>total=0</code> 时后端不再发第二条 SQL，响应反而更快）。请先去系统页灌种子数据。');
+    }
+    return rows.map(function (r) {
+      const st = M.ENUMS.adStatus.filter(function (s) { return s.v === r.status; })[0];
+      return `<tr>
+        <td class="num">${r.id}</td>
+        <td class="num">${r.advertiserId}</td>
+        <td><a class="font-semibold hover:underline" href="ads-detail.html?id=${r.id}" style="color:#1a4fd6">${RT.esc(r.title)}</a></td>
+        <td class="mono text-[11px] text-[#7b85a8] max-w-[180px] truncate">${RT.esc(r.creativeUrl)}</td>
+        <td><span class="rt-chip mono">${RT.esc(r.categoryCode)}</span></td>
+        <td class="n">${RT.money(r.bid)}</td>
+        <td class="n">${RT.money(r.dailyBudget, 2)}</td>
+        <td>${RT.badge(st.tone, st.v + ' ' + st.label)}
+          ${r.status === 3 ? `<div class="rt-hint mt-1">改回 1 <b>不会</b>恢复投放<br>Redis <code class="mono">spent</code> 仍满（FR-A14）</div>` : ''}</td>
+        <td class="mono text-[11px] whitespace-nowrap">${RT.esc(r.createdAt)}</td>
+        <td class="mono text-[11px] whitespace-nowrap">${RT.esc(r.updatedAt)}</td>
+        <td class="whitespace-nowrap">
+          <button class="rt-btn sm" data-act="view" data-id="${r.id}">详情</button>
+          <button class="rt-btn sm" data-act="toggle" data-id="${r.id}" data-st="${r.status}">${r.status === 1 ? '下架' : '上架'}</button>
+          <button class="rt-btn sm danger" data-act="del" data-id="${r.id}">删除</button>
+        </td></tr>`;
+    }).join('');
+  }
+
+  function skeletonBody() {
+    return RT.skeleton(6, 11);
+  }
+  function errBody() { return RT.errRow(11); }
+
+  function errNote() {
+    return RT.card('错误态说明', RT.badge('err', 'HTTP 500'),
+      `<div class="text-[13px] leading-relaxed">列表接口最可能的失败形态：
+        <ul class="mt-2 space-y-1.5">
+        <li>• <code class="mono">GET /admin/ad?status=9</code> ⇒ <b>400</b> <code class="mono">status 应在 1~3 之间</code>（绑定校验）</li>
+        <li>• <code class="mono">?pageNum=0</code> ⇒ <b>400</b> <code class="mono">pageNum 应不小于 1</code>；<code class="mono">?pageSize=999</code> ⇒ <code class="mono">不应超过 200</code></li>
+        <li>• DB 不可用 ⇒ <b>500</b> <code class="mono">服务内部错误</code>（<b>注意</b>：列表路径<b>没有</b>套熔断器，
+          DB 挂了会直接 500，不会像 <code class="mono">/bid</code> 那样降级。熔断只保护竞价热路径 —— §5.7）</li>
+        </ul>
+        <div class="mt-3">${RT.ev('AdQuery:25-39 · GlobalExceptionHandler:50-91 · AdMapper.xml:95-128')}</div></div>`);
+  }
+
+  /* ---------------- 分页 ---------------- */
+  function pagerHtml(n) {
+    const total = Math.max(n, 0), pages = Math.max(1, Math.ceil(total / query.pageSize));
+    return `<section class="rt-card mb-5"><div class="rt-card-bd flex items-center gap-3 flex-wrap">
+      <div class="text-[12.5px] text-[#4a5378]">共 <b class="num">${total}</b> 行 ·
+        <span class="mono text-[12px]">total / pageNum / pageSize / pages / list</span>
+        ${RT.ev('PageResult:18-40')}</div>
+      <span class="flex-1"></span>
+      <div class="flex gap-1.5 items-center">
+        <button class="rt-btn sm" data-page="${Math.max(1, query.pageNum - 1)}" ${query.pageNum <= 1 ? 'disabled' : ''}>← 上一页</button>
+        <span class="rt-chip mono">第 ${query.pageNum} / ${pages} 页</span>
+        <button class="rt-btn sm" data-page="${Math.min(pages, query.pageNum + 1)}" ${query.pageNum >= pages ? 'disabled' : ''}>下一页 →</button>
+      </div>
+    </div>
+    <div class="rt-card-bd pt-0"><div class="rt-hint">
+      后端实现是 <code class="mono">COUNT(*)</code> + <code class="mono">LIMIT/OFFSET</code>（<b>不是</b>游标分页）：
+      管理后台低频、需要跳页、总量必须可知。<code class="mono">ORDER BY id DESC</code> 借 <code class="mono">idx_adv</code>
+      的隐含主键可反向扫描免排序。<b>若将来要做 bid_log 深分页，需另用 keyset 方式</b>（PageResult:10-13 注释）。
+    </div></div></section>`;
+  }
+
+  /* ---------------- 交互绑定 ---------------- */
+  function bind() {
+    document.querySelectorAll('[data-status]').forEach(function (b) {
+      b.onclick = function () { query.status = b.dataset.status; query.pageNum = 1; RT.applyState(RT._cur); };
+    });
+    const go = document.getElementById('q-go');
+    if (go) go.onclick = function () {
+      query.advertiserId = document.getElementById('q-adv').value.trim();
+      query.titleLike = document.getElementById('q-title').value.trim();
+      query.pageSize = +document.getElementById('q-size').value || 20;
+      query.pageNum = 1;
+      if (query.pageSize < 1 || query.pageSize > 200) {
+        RT.modal('HTTP 400 · 参数校验失败',
+          `<div class="rt-alert err"><span>⚠</span><div><code class="mono">{"code":400,"msg":"pageSize 不应超过 200"}</code>
+          <div class="mt-2 text-[12.5px]">真实后端会把 query 绑定校验的 <code class="mono">BindException</code> 收敛成 400 并把
+          <b>字段名 + 约束文案</b>拼进 msg ⇒ 前端可直接定位到具体输入框。${RT.esc('GlobalExceptionHandler:50-57')}</div></div></div>`,
+          '<button class="rt-btn primary" onclick="RT.closeModal()">知道了</button>');
+        query.pageSize = 200;
+      }
+      RT.applyState(RT._cur);
+    };
+    const rs = document.getElementById('q-rs');
+    if (rs) rs.onclick = function () { query = { advertiserId: '', status: '', titleLike: '', pageNum: 1, pageSize: 20 }; RT.applyState(RT._cur); };
+
+    document.querySelectorAll('[data-page]').forEach(function (b) {
+      if (b.disabled) return;
+      b.onclick = function () { query.pageNum = +b.dataset.page; RT.applyState(RT._cur); window.scrollTo(0, 0); };
+    });
+
+    document.querySelectorAll('[data-act]').forEach(function (b) {
+      b.onclick = function () {
+        const id = b.dataset.id, act = b.dataset.act;
+        if (act === 'view') location.href = 'ads-detail.html?id=' + id;
+        if (act === 'toggle') toggleConfirm(id, +b.dataset.st);
+        if (act === 'del') delConfirm(id);
+      };
+    });
+  }
+
+  function toggleConfirm(id, st) {
+    const to = st === 1 ? 2 : 1;
+    RT.modal(`上下架 · 广告 ${id}`,
+      `<div class="text-[13px] leading-relaxed">
+        <div class="mb-3">当前 <b>status=${st}（${st === 1 ? '在投' : st === 2 ? '暂停' : '已耗尽'}）</b> → 目标 <b>status=${to}（${to === 1 ? '在投' : '暂停'}）</b></div>
+        <pre class="rt-pre">PUT /admin/ad/${id}/status?status=${to}</pre>
+        ${st === 3 ? `<div class="rt-alert err mt-3"><span>⚠</span><div><b>这是「假恢复」</b>：
+          SQL 允许 3→1（<code class="mono">updateStatus</code> 没加 <code class="mono">status IN (1,2)</code> 过滤），
+          但 <code class="mono">spent:{ad}:${M.BUDGET.date}</code> 计数仍是满的 ⇒ 下一次扣减立刻被重新标回 3。
+          真正的恢复要先清 Redis 当日 spent —— 而<b>该接口不存在</b>（FR-A10 / FR-C10）。</div></div>` : ''}
+        ${to === 1 ? `<div class="rt-alert warn mt-3"><span>ⓘ</span><div>后端<b>不校验状态流转合法性</b>：
+          从 2 或 3 都可直接改 1，也不校验是否存在定向条件。一条定向被清空的广告上架后仍然检索不到。</div></div>` : ''}
+        <div class="rt-hint mt-3">响应契约：<code class="mono">{"code":0,"msg":"ok","data":{"id":${id},"status":${to}}}</code>
+          · 服务端记 info 日志「广告 id=${id} 状态 ${st} -> ${to}」</div>
+      </div>`,
+      `<button class="rt-btn" onclick="RT.closeModal()">取消</button>
+       <button class="rt-btn primary" id="cfm-toggle">确认${to === 1 ? '上架' : '下架'}</button>`);
+    const c = document.getElementById('cfm-toggle');
+    if (c) c.onclick = function () {
+      RT.closeModal();
+      RT.toast(`已发送 PUT /admin/ad/${id}/status?status=${to}（原型不请求后端，真实需刷新列表确认）`);
+    };
+  }
+
+  function delConfirm(id) {
+    RT.modal(`删除广告 ${id} · 二次确认`,
+      `<div class="rt-alert err"><span>⚠</span><div><b>物理删除，不可恢复</b>
+        <div class="mt-2 text-[13px]">后端在同一事务里先 <code class="mono">DELETE FROM ad_target WHERE ad_id=?</code>
+        再 <code class="mono">DELETE FROM ad WHERE id=?</code>（避免留下孤儿定向行）。</div>
+        <div class="mt-2 text-[13px]"><b>但不会清理</b>：
+          ① Redis <code class="mono">budget:{id}:*</code> / <code class="mono">spent:{id}:*</code>（等每日清理任务自然过期）；
+          ② <code class="mono">bid_log</code> / <code class="mono">billing_event</code> / <code class="mono">ad_freq</code> 里的历史引用（无外键约束）。
+          ⇒ 删除后大盘上该 adId 的消耗仍会保留，<b>对账时注意孤立 ID</b>。</div>
+        <div class="mt-2 text-[12.5px]">性能提示：若该广告在投且有预算，删除会让它从候选集中消失，直接影响正在跑的竞价。</div>
+      </div></div>
+      <pre class="rt-pre mt-3">DELETE /admin/ad/${id}
+→ {"code":0,"msg":"ok","data":{"id":${id},"deleted":true}}</pre>
+      <div class="rt-hint mt-2">${RT.esc('AdAdminService:129-134 · 不存在时返回 404「广告不存在: id=」')}</div>`,
+      `<button class="rt-btn" onclick="RT.closeModal()">取消</button>
+       <button class="rt-btn danger" id="cfm-del">确认删除</button>`);
+    const c = document.getElementById('cfm-del');
+    if (c) c.onclick = function () { RT.closeModal(); RT.toast(`已发送 DELETE /admin/ad/${id}（原型不请求后端）`); };
+  }
+
+  /* ---------------- 空态解释 ---------------- */
+  function emptyExplainer() {
+    return `<div class="grid md:grid-cols-2 gap-4">
+      <div class="rounded-lg border border-[#e4e8f2] p-4">
+        <div class="font-bold text-[13.5px] mb-2" style="color:#0c7a63">① 真的没有数据</div>
+        <div class="rt-hint"><code class="mono">total=0</code> 且无任何筛选 ⇒ 库是空的（新装环境只建表未灌数）。
+        CTA 应引导去 <a class="underline" href="system.html">系统页看种子数据</a> 或直接「＋ 新建广告」。</div>
+      </div>
+      <div class="rounded-lg border border-[#e4e8f2] p-4">
+        <div class="font-bold text-[13.5px] mb-2" style="color:#9a6400">② 筛选无结果</div>
+        <div class="rt-hint">带 <code class="mono">advertiserId / status / titleLike</code> 且 <code class="mono">total=0</code>
+        ⇒ 必须给出「清除筛选」而不是只说「暂无数据」。需求文档 §6.2 P2 明确要求区分这两种空态。</div>
+      </div>
+    </div>
+    <div class="rt-hint mt-3">代码依据：<code class="mono">AdAdminService.page():85-87</code> ——
+      <code class="mono">total==0</code> 时<b>直接返回空 list，不再发第二条 SQL</b>，所以空态的响应会更快。</div>`;
+  }
+
+  /* ---------------- 权限说明 ---------------- */
+  function permCard() {
+    return RT.card('未登录 / 权限不足（模拟态）', RT.tag('new', '后端无鉴权'),
+      `<div class="rt-alert warn"><span>🔒</span><div>
+        <b>当前后端没有 401/403</b>：无 Security 依赖、无拦截器 ⇒ <code class="mono">/admin/**</code> 全部匿名可调。
+        <div class="mt-2">更关键的是<b>没有数据隔离</b>：<code class="mono">advertiserId</code> 只是
+        <b>筛选条件</b>而非权限边界 —— 不传就能看到全部 2 万个广告主的广告，
+        任意人可 PUT/DELETE 任意 id 的广告。真实广告平台必须补「登录态 + 广告主只能操作自己的广告」。
+        ${RT.esc('requirements §9.5 / §2 角色表')}</div></div></div>`);
+  }
+
+  function notePartial() {
+    return RT.card('本页「部分实现」清单', RT.tag('partial'),
+      `<div class="space-y-2">${[
+        ['titleLike 通配符未转义', '输入的 % 与 _ 会被当通配符，搜索 "50%" 会命中所有以 50 开头的标题（FR-A9）'],
+        ['status=3 无法真正恢复', '接口只做 3→1，不清 Redis spent ⇒ 下次扣减又被标 3（FR-A14）'],
+        ['无「定向摘要」列', 'selectPage 不返回 targets ⇒ 列表无法判断该广告是否已成"死广告"（FR-A2 的成因）'],
+        ['无广告主名称', 'advertiserId 是裸整数，没有 advertiser 表可关联（§8.1：7 张表里无广告主表）'],
+        ['列表路径未受熔断保护', '熔断只包 /bid 的 DB 检索与 Redis 扣减；管理端 SQL 慢会直接 500']
+      ].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">${RT.tag('partial')}
+          <div><div class="text-[13px] font-semibold">${RT.esc(x[0])}</div><div class="rt-hint">${RT.esc(x[1])}</div></div></div>`;
+      }).join('')}</div>`);
+  }
+
+  function noteNew() {
+    return RT.card('本页若要完整，需后端补', RT.tag('new'),
+      `<div class="space-y-2">${[
+        ['GET /admin/ads/targets?ids=', '批量定向摘要，让列表能显示"这条广告有几个定向维度"', '避免 N+1'],
+        ['GET /admin/advertisers', '广告主名称字典，替换裸 ID', '§8.1 无此表'],
+        ['GET /admin/balance?adId=（批量）', '列表直接显示"今日已消耗 / 剩余"', 'FR-C9'],
+        ['POST /admin/budget/reset', '让 status=3 的广告能真正恢复投放', 'FR-C10'],
+        ['鉴权 + 数据隔离', '广告主仅可见/可改自己的广告', '§9.5']
+      ].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">${RT.tag('new')}
+          <div><div class="mono text-[13px] font-bold" style="color:#1a4fd6">${RT.esc(x[0])}</div>
+          <div class="rt-hint">${RT.esc(x[1])} · ${RT.esc(x[2])}</div></div></div>`;
+      }).join('')}</div>
+      <div class="rt-hint mt-3">但<b>核心增删改查不需要任何新接口</b> —— 这 6 个 <code class="mono">/admin/ad</code> 接口是真实存在且可跑的。</div>`);
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>计费事件与对账 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js" onerror="this.style.display='none'"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="static-alert" class="mb-5"></div>
+      <div id="page"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P8 计费流水与对账 · 数据源 billing_event + Redis spent
+ * 接口 GET /admin/billing-events / GET /admin/recon —— §7 第 18/19 行【建议新增】
+ * 本页只做演示交互（纯前端 filter），不含业务逻辑、不发网络请求。
+ * ======================================================================== */
+(function () {
+  'use strict';
+
+  /* ---- billing_event 列定义：与 MOCK.BILLING 的 6 个字段一一对应 ---- */
+  const BCOLS = [
+    { key: 'eventId',       col: 'event_id',      cn: '事件 ID',       type: 'id' },
+    { key: 'adId',          col: 'ad_id',         cn: '广告 ID',       type: 'adid' },
+    { key: 'advertiserId',  col: 'advertiser_id', cn: '广告主 ID',     type: 'adv' },
+    { key: 'payPrice',      col: 'pay_price',     cn: '实际扣费 pay_price', type: 'money', num: 1 },
+    { key: 'ts',            col: 'ts',            cn: '事件时间 ts',    type: 'ts' },
+    { key: 'kind',          col: '—（派生标签）',  cn: '事件类型',      type: 'kind' }
+  ];
+  /* ---- RECON.rows 列定义：与 MOCK.RECON.rows 的 8 个字段一一对应 ---- */
+  const RCOLS = ['adId', 'advertiserId', 'budget', 'redisSpent', 'billingSum', 'diff', 'ok', 'note'];
+  const RC = [
+    { key: 'adId',         cn: '广告 adId' },
+    { key: 'advertiserId', cn: '广告主' },
+    { key: 'budget',       cn: '日预算 daily_budget（元）', num: 1 },
+    { key: 'redisSpent',   cn: 'Redis spent / 100（元）',   num: 1 },
+    { key: 'billingSum',   cn: 'SUM(billing_event.pay_price)（元）', num: 1 },
+    { key: 'diff',         cn: '差异 diff（元）',           num: 1, diff: 1 },
+    { key: 'ok',           cn: '口径判定',                  flag: 1 },
+    { key: 'note',         cn: '备注',                      text: 1 }
+  ];
+
+  /* 默认日期取 mock 最新一行的日期，不硬编码业务数据
+     注：MOCK.BILLING[].ts 是 epoch 毫秒（与 billing_event.ts BIGINT 同口径），
+         tsText 是 mock 预格式化的 Asia/Shanghai 展示串 */
+  const LATEST = MOCK.BILLING.map(b => b.tsText.slice(0, 10)).sort().pop();
+  const F = { date: LATEST, advertiserId: '', adId: '', pageNum: 1, pageSize: 20 };
+
+  /* 兜底事件判定：pay_price IS NULL 或 advertiser_id = 0 —— FR-H6 */
+  const isFB = (b) => (b.payPrice === null || b.payPrice === undefined || b.advertiserId === 0);
+  /* RECON.rows 的兜底判定：与 MOCK.RECON.rows.note「兜底广告：不计费，应剔除」同口径 */
+  const isFbRow = (r) => (r.advertiserId === 0 || r.ok === null);
+
+  function filtered() {
+    return MOCK.BILLING.filter(b => {
+      if (F.advertiserId !== '' && String(b.advertiserId) !== String(F.advertiserId)) return false;
+      if (F.adId !== '' && String(b.adId) !== String(F.adId)) return false;
+      if (F.date && b.tsText.slice(0, 10) !== F.date) return false;
+      return true;
+    });
+  }
+  function showRows() {
+    if (RT.is('empty') || RT.is('loading') || RT.is('error') || RT.is('perm')) return [];
+    return filtered();
+  }
+
+  /* ===================== 计费流水表 ===================== */
+  function bcell(b, c) {
+    const v = b[c.key];
+    switch (c.type) {
+      case 'id':    return '<code class="mono text-[12px]">' + RT.esc(v) + '</code>';
+      case 'adid':
+        if (b.adId === 999999) return '<span class="mono">' + RT.esc(v) + '</span> <span class="rt-badge muted">兜底广告 · 不在 ad 表</span>';
+        return '<a class="mono underline" href="ads-detail.html?id=' + RT.esc(v) + '">' + RT.esc(v) + '</a>';
+      case 'adv':   return '<span class="num">' + RT.esc(v) + '</span>' + (b.advertiserId === 0 ? ' <span class="rt-badge muted">0 = 兜底占位</span>' : '');
+      case 'money':
+        return v === null
+          ? '<span class="rt-na">NULL</span> <span class="rt-badge muted">不计费</span>'
+          : RT.money(v, 4);
+      case 'ts':    return '<span class="mono text-[12px] whitespace-nowrap">' + RT.esc(b.tsText) + '</span>'
+        + '<div class="mono text-[10.5px] text-[#8a93b3] mt-0.5">' + b.ts + ' <span class="rt-badge muted">BIGINT ms</span></div>';
+      case 'kind':  return isFB(b) ? RT.badge('muted', RT.esc(v)) : RT.badge('done', RT.esc(v));
+      default:      return RT.esc(RT.null2(v, '—'));
+    }
+  }
+
+  function billBody() {
+    if (RT.is('loading')) return RT.skeleton(5, BCOLS.length);
+    if (RT.is('error'))   return RT.errRow(BCOLS.length);
+    if (RT.is('perm'))    return RT.emptyRow(BCOLS.length, '权限不足（模拟态）', '后端无鉴权（§9.5）⇒ 真实接口匿名可读全部广告主的资金流水，此态仅为产品补登录后的占位');
+    const rows = showRows();
+    const anyCond = !!(F.advertiserId || F.adId);
+    if (!rows.length) {
+      return RT.is('empty')
+        ? RT.emptyRow(BCOLS.length, '无数据',
+            'billing_event 表内 0 行（未施加筛选）⇒ code=0 · data.list=[] · total=0。' +
+            '该表由 billing-recon 消费组异步落库，若消费组暂停或有 lag，计费流水会晚于竞价出现（见 P5 旁路监控台）。')
+        : RT.emptyRow(BCOLS.length, '筛选无结果',
+            '接口正常返回但 ' + (anyCond ? '筛选' : '日期') + ' 条件命中 0 行 ⇒ 计费流水按 <span class="mono">date</span> 精确匹配 ts 的日期部分，请换一天或清空条件。');
+    }
+    return rows.map(b => {
+      const main = '<tr data-evid="' + RT.esc(b.eventId) + '"' + (isFB(b) ? ' class="is-fb"' : '') + '>' +
+        BCOLS.map(c => '<td' + (c.num ? ' class="n"' : '') + '>' + bcell(b, c) + '</td>').join('') + '</tr>';
+      const note = isFB(b)
+        ? '<tr class="is-fb"><td colspan="' + BCOLS.length + '" style="padding-top:0">' +
+          '<span class="rt-badge muted">兜底事件，对账须剔除</span> ' +
+          '<span class="rt-hint">判定依据：<span class="mono">pay_price IS NULL</span>' +
+          (b.advertiserId === 0 ? ' 且 <span class="mono">advertiser_id = 0</span>' : '') +
+          ' ⇒ 不计费、不参与 <span class="mono">SUM(pay_price)</span>（FR-H6）</span></td></tr>'
+        : '';
+      return main + note;
+    }).join('');
+  }
+
+  function billCard() {
+    const rows = showRows();
+    const billed = rows.filter(b => !isFB(b));
+    const sum = billed.reduce((a, b) => a + Number(b.payPrice), 0);
+    return RT.card(
+      '计费流水 · <span class="mono text-[13px]">billing_event</span>',
+      RT.badge('new', '5 列 + 派生标签') + RT.ev('billing_event:128-135 · requirements §6.2 P8 · §8.1「绝不能丢」'),
+      '<div class="rt-hint mb-3 flex items-center gap-2 flex-wrap">' +
+        '<span>' + (RT.is('loading') ? '骨架屏：GET /admin/billing-events 请求中'
+          : RT.is('error') ? 'code=500 msg="服务内部错误"（细节只进日志）'
+          : RT.is('perm') ? '本态为模拟：后端无鉴权，任何访客都能读到全部广告主的资金流水'
+          : '命中 ' + rows.length + ' / 共 ' + MOCK.BILLING.length + ' 行 mock · 参与对账 ' + billed.length + ' 行 · 点击行看完整事件与 bid_log 关联') + '</span>' +
+        '<span class="flex-1"></span>' +
+        '<span class="rt-badge muted">灰色行 = pay_price IS NULL 或 advertiser_id = 0 ⇒ 对账剔除</span>' +
+        '<span class="rt-badge info">本页参与对账合计 ' + RT.money(+sum.toFixed(4), 4) + '</span>' +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" id="rt-bill"><thead><tr>' +
+      BCOLS.map(c => '<th' + (c.num ? ' class="n"' : '') + '>' + RT.esc(c.cn) +
+        '<div class="mono text-[10px] font-normal" style="color:#8a93b3">' + RT.esc(c.col) + '</div></th>').join('') +
+      '</tr></thead><tbody>' + billBody() + '</tbody></table></div>' +
+      '<div class="flex items-center gap-3 flex-wrap mt-3 text-[12px] text-[#66709a]">' +
+        '<span>分页：<span class="mono">pageNum=' + F.pageNum + '</span> · <span class="mono">pageSize=' + F.pageSize + '</span></span>' +
+        '<span class="rt-chip">total=' + showRows().length + '</span>' +
+        '<span class="rt-hint">billing_event 仅有 <span class="mono">PK(event_id)</span>，' +
+        '按 <span class="mono">ad_id / advertiser_id / ts</span> 过滤<b>无任何索引可用</b> ⇒ 建议新增接口需评估扫描成本。' +
+        RT.ev('all-schema.sql:134 · §10.3-7 复杂度中') + '</span>' +
+      '</div>'
+    );
+  }
+
+  /* ===================== 筛选表单 ===================== */
+  function opt(v, l, on) { return '<option value="' + RT.esc(v) + '"' + (on ? ' selected' : '') + '>' + RT.esc(l) + '</option>'; }
+  function formCard() {
+    const advs = Array.from(new Set(MOCK.BILLING.map(b => b.advertiserId)));
+    const ads = Array.from(new Set(MOCK.BILLING.map(b => b.adId)));
+    const f = (label, name, ph) => '<div class="rt-field"><label>' + RT.esc(label) + '</label>' +
+      '<input class="rt-input mono" name="' + name + '" value="' + RT.esc(F[name]) + '" placeholder="' + RT.esc(ph) + '"></div>';
+    return RT.card(
+      '查询条件 · <span class="mono text-[13px]">GET /admin/billing-events</span>',
+      RT.badge('new', '入参来自 §7 第 18 行') + RT.ev('FR-E9 / §7 第 18 行 · 附录 B P8'),
+      '<form id="flt" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-5 gap-3 items-end">' +
+        '<div class="rt-field"><label>date（必填口径）</label><input type="date" class="rt-input mono" name="date" value="' + RT.esc(F.date) + '"></div>' +
+        '<div class="rt-field"><label>advertiserId</label><select class="rt-select mono" name="advertiserId">' +
+          opt('', '全部（含 0=兜底）', !F.advertiserId) + advs.map(a => opt(a, String(a) + (a === 0 ? ' · 兜底' : ''), String(a) === String(F.advertiserId))).join('') + '</select></div>' +
+        '<div class="rt-field"><label>adId</label><select class="rt-select mono" name="adId">' +
+          opt('', '全部', !F.adId) + ads.map(a => opt(a, String(a), String(a) === String(F.adId))).join('') + '</select></div>' +
+        '<div class="rt-field"><label>pageSize</label><select class="rt-select mono" name="pageSize">' +
+          [10, 20, 50, 100, 200].map(n => opt(String(n), String(n), n === F.pageSize)).join('') + '</select></div>' +
+        '<div class="flex gap-2"><button class="rt-btn primary" type="submit">查询</button>' +
+        '<button class="rt-btn" type="button" id="clr">清空</button></div>' +
+      '</form>' +
+      '<div class="rt-hint mt-2">字段口径：<span class="mono">event_id VARCHAR(64)</span> 为消费端幂等键（UUID 去横线），' +
+      '<span class="mono">pay_price DECIMAL(12,4)</span> 可 NULL，<span class="mono">ts BIGINT</span> 为 epoch 毫秒 ⇒ ' +
+      '<b>真实接口返回的是整数毫秒，前端需格式化</b>；本原型 mock 直接给已格式化串以便阅读（附录 B 第 3 条：' +
+      '<span class="mono">ts</span>(BIGINT ms) 与 <span class="mono">bidAt</span>(DATETIME(3)) 格式化路径不同）。' +
+      RT.ev('all-schema.sql:128-135 · 附录 B P8') + '</div>'
+    );
+  }
+
+  /* ===================== 对账口径卡（三条规则原文） ===================== */
+  function ruleCard() {
+    const rows = MOCK.RECON.rows;
+    const inScope = rows.filter(r => r.ok !== null);
+    const bad = inScope.filter(r => r.ok === false);
+    const over = rows.filter(r => r.budget != null && r.billingSum != null && r.billingSum > r.budget);
+    return RT.card(
+      '对账口径（三条规则，原文取自需求文档 FR-H4）',
+      RT.tag('partial', '口径有、无实现') + RT.ev('FR-H4 · 数据库设计说明.md:139-145 · MOCK.RECON.rules'),
+      '<ol class="space-y-2 mb-4">' + MOCK.RECON.rules.map((t, i) =>
+        '<li class="flex gap-3 items-start border border-[#d9deee] rounded-lg p-3" style="background:#fbfcff">' +
+        '<span class="rt-brand-mark w-6 h-6 rounded-md flex-none flex items-center justify-center text-white text-[12px] font-bold">' + (i + 1) + '</span>' +
+        '<div class="flex-1"><div class="mono text-[13px]">' + RT.esc(t) + '</div>' +
+        '<div class="rt-hint mt-1">' + [
+          '实测结论：参与对账的 ' + inScope.length + ' 条广告中，超预算 <b>' + over.length + ' 条</b> ⇒ 规则 1 通过。' +
+          '这条是「预算扣减是否真的原子」的最终业务验证（FR-C1 并发下不得出现余额为负）。',
+          '实测结论：Redis <span class="mono">spent:{adId}:{今日} / 100</span> 与 <span class="mono">SUM(billing_event.pay_price)</span> 逐条相等（差异见下表 diff 列）。' +
+          '换算之所以必要：Redis 侧是<b>整数分</b>（<span class="mono">toCents():165</span>，避免 double 浮点误差），MySQL 侧是<b>元</b>（<span class="mono">DECIMAL(12,4)</span>）。',
+          '本表下方已把 ' + rows.filter(isFbRow).length + ' 条兜底行<b>整体剔除</b>（<span class="mono">ok = null</span>，不参与判定）。' +
+          '若不剔除：兜底广告 adId=999999 的 spent=0，但 bid_stat_hourly 仍会计入它的曝光 ⇒ 曝光与消耗口径错位（FR-H6 / FR-E10）。'
+        ][i] + '</div></div>' +
+        '<span class="rt-badge ' + (i === 0 ? 'done' : i === 1 ? 'done' : 'partial') + '">' +
+        (i === 0 ? '超预算 ' + over.length + ' 条' : i === 1 ? 'diff≠0 ' + bad.length + ' 条' : '剔除 ' + rows.filter(isFbRow).length + ' 行') + '</span></li>').join('') +
+      '</ol>' +
+      '<div class="rt-alert warn"><span>◐</span><div><b>缺口说明</b>：以上口径<b>只写在文档里</b>，' +
+      '后端<b>没有对账 SQL、没有对账接口、没有定时任务</b>（FR-H4 状态=部分实现；FR-H5 <span class="mono">POST /admin/recon</span> 状态=建议新增）。' +
+      '本页 diff 列的数值全部是演示 mock，不代表真实账平。' + RT.ev('requirements §5.8 FR-H4 / FR-H5 · §10.3-7') + '</div></div>'
+    );
+  }
+
+  /* ===================== 差异表 ===================== */
+  function reconBody() {
+    if (RT.is('loading')) return RT.skeleton(4, RCOLS.length);
+    if (RT.is('error'))   return RT.errRow(RCOLS.length);
+    if (RT.is('perm'))    return RT.emptyRow(RCOLS.length, '权限不足（模拟态）', '对账属财务权限，后端当前无鉴权 ⇒ 真实情况是任何人可读；此态为产品补登录后的占位');
+    const rows = RT.is('empty') ? [] : MOCK.RECON.rows;
+    if (!rows.length) return RT.emptyRow(RCOLS.length, '无数据',
+      '当日 billing_event 与 Redis spent 均无记录 ⇒ 无差异可算（code=0）。首次部署或预算 key 已被 BudgetKeyCleaner 清理时会出现。');
+    return rows.map(r => {
+      const fb = isFbRow(r);
+      return '<tr class="' + (fb ? 'is-fb' : (r.ok === false ? 'is-bad' : '')) + '">' +
+        '<td><span class="mono">' + RT.esc(r.adId) + '</span>' + (fb ? ' <span class="rt-badge muted">兜底广告</span>' : '') + '</td>' +
+        '<td><span class="num">' + RT.esc(r.advertiserId) + '</span>' + (r.advertiserId === 0 ? ' <span class="rt-badge muted">0=兜底</span>' : '') + '</td>' +
+        '<td class="n">' + RT.money(r.budget, 2) + '</td>' +
+        '<td class="n">' + RT.money(r.redisSpent, 2) + '</td>' +
+        '<td class="n">' + RT.money(r.billingSum, 2) + '</td>' +
+        '<td class="n diff">' + (r.diff === null ? '<span class="rt-na">—（剔除）</span>'
+            : '<span class="num' + (r.diff === 0 ? '' : ' bad') + '">' + (r.diff === 0 ? '0.00' : Number(r.diff).toFixed(2)) + '</span>') + '</td>' +
+        '<td>' + (r.ok === null ? RT.badge('muted', '不参与判定')
+            : r.ok ? RT.badge('done', '口径通过') : RT.badge('err', '差异需排查')) + '</td>' +
+        '<td class="rt-hint">' + RT.null2(r.note, '—') + '</td></tr>';
+    }).join('');
+  }
+
+  function reconCard() {
+    const rows = MOCK.RECON.rows;
+    const inScope = rows.filter(r => r.ok !== null);
+    const bad = inScope.filter(r => r.ok === false);
+    const sumDiff = inScope.reduce((a, r) => a + Number(r.diff || 0), 0);
+    return RT.card(
+      '对账差异明细 · <span class="mono text-[13px]">GET /admin/recon?date=</span>',
+      RT.badge('new', '建议新增') + RT.ev('FR-H5 · 数据库设计说明.md:139-145 · MOCK.RECON.rows 8 字段'),
+      '<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">期望差异（口径）</div>' +
+          '<div class="num text-[20px] font-bold" style="color:#0c7a63">0.00</div>' +
+          '<div class="text-[11px] text-[#66709a]">FR-H4：spent/100 应等于 SUM(pay_price)</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">实测差异合计</div>' +
+          '<div class="num text-[20px] font-bold" style="color:' + (sumDiff === 0 ? '#0c7a63' : '#b3261e') + '">' + sumDiff.toFixed(2) + '</div>' +
+          '<div class="text-[11px] text-[#66709a]">' + inScope.length + ' 条参与判定（剔除 ' + rows.filter(isFbRow).length + ' 条兜底）</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">差异≠0 的广告数</div>' +
+          '<div class="num text-[20px] font-bold" style="color:' + (bad.length ? '#b3261e' : '#0c7a63') + '">' + bad.length + '</div>' +
+          '<div class="text-[11px] text-[#66709a]">超预算广告数 = 0（规则 1）</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">兜底剔除行</div>' +
+          '<div class="num text-[20px] font-bold" style="color:#9c2b8f">' + rows.filter(isFbRow).length + '</div>' +
+          '<div class="text-[11px] text-[#66709a]">pay_price IS NULL / advertiser_id=0</div></div>' +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" id="rt-recon"><thead><tr>' +
+      RC.map(c => '<th' + (c.num ? ' class="n"' : '') + '>' + RT.esc(c.cn) + '</th>').join('') +
+      '</tr></thead><tbody>' + reconBody() + '</tbody></table></div>' +
+      '<div class="rt-hint mt-2">diff 列 = <span class="mono">redisSpent − billingSum</span>，<b>等宽右对齐</b>便于逐位扫读；' +
+      '非 0 值标红。兜底行整体标灰且 diff 显示「—（剔除）」，因为把 0 元兜底事件计入分母会人为做出「账平」的假象。' +
+      RT.ev('FR-H6 · BidService:283-284 · HourlyPreaggConsumer:56') + '</div>'
+    );
+  }
+
+  /* ===================== 幂等与不丢（口径背景） ===================== */
+  function idemCard() {
+    const items = [
+      { t: '消费组级幂等', d: '<span class="mono">INSERT IGNORE INTO processed_event(event_id,grp)</span>，影响 0 行 ⇒ 已处理 ⇒ ack 并跳过。<span class="mono">grp</span> 是联合主键的一部分，三组各自独立去重。', ev: 'FR-H1 · all-schema.sql:160-164', tag: 'done' },
+      { t: '去重与业务写同事务', d: '@Transactional + 失败重抛 ⇒ 回滚去重标记，不留「已标记但未落库」的空洞（否则重投被 IGNORE 吞掉 = 少记一笔钱）。', ev: 'FR-H2 · BillingReconConsumer:39,64-65', tag: 'done' },
+      { t: 'event_id 主键防重复记账', d: '<span class="mono">INSERT … ON DUPLICATE KEY UPDATE pay_price=VALUES(pay_price)</span>：同一事件重复消费只覆写金额，不新增行 ⇒ 不会重复计费。', ev: 'FR-E9 · all-schema.sql:123-135', tag: 'done' },
+      { t: '「不可丢」如何兑现未定', d: '主链路是 fire-and-forget（send 失败仅 warn、不等 broker 确认），Kafka 单节点 <span class="mono">replicas=1</span>，Redis 无持久化 ⇒ 资金事实的可靠性依赖尚未拍板的方案。', ev: 'Q2 · FR-E3 / FR-E6 · §9.2', tag: 'partial' },
+      { t: '兜底事件的 ad_freq 风险', d: '关兜底（<span class="mono">fallback.enabled=false</span>）时 <span class="mono">adId=null</span>，而 ad_freq/bid_stat_hourly 的 ad_id 均 NOT NULL ⇒ 插入报错、不 ack、<b>同分区无限重投卡死</b>。', ev: '§11-1 P0 · BidService:281,379-389', tag: 'err' },
+      { t: 'winBid 兜底实际非 null', d: '注释称「兜底时 winBid 为 null」，但代码 <span class="mono">r.getWinner()!=null?getBid():null</span> 且兜底 winner 非空 ⇒ 实落 <span class="mono">0.0100</span>；对账须按实际值，不得按注释。', ev: '§11-6 · BidEvent:43 vs BidService:283', tag: 'partial' }
+    ];
+    return RT.card('幂等 / 不丢 / 数据质量（对账能否成立的前提）',
+      RT.badge('muted', '§5.8 模块 H 全量结论') + RT.ev('requirements §5.8 · §11.1'),
+      '<div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">' + items.map(g =>
+        '<div class="border border-[#d9deee] rounded-xl p-3.5" style="background:#fbfcff">' +
+        '<div class="flex items-center gap-2 mb-1.5">' + (g.tag === 'err' ? RT.badge('err', 'P0 高危') : RT.tag(g.tag)) +
+        '<span class="font-bold text-[13.5px]">' + RT.esc(g.t) + '</span></div>' +
+        '<div class="rt-hint">' + g.d + '</div><div class="mt-2">' + RT.ev(g.ev) + '</div></div>').join('') + '</div>');
+  }
+
+  /* ===================== 契约卡 ===================== */
+  function contractCard() {
+    const reqB = {
+      'date': 'string yyyy-MM-dd（建议必填，缩小扫描范围）',
+      'advertiserId': 'int 否',
+      'adId': 'bigint 否',
+      'pageNum / pageSize': 'int ≥1 / 1-200，默认 1 / 20'
+    };
+    const respB = { code: 0, msg: 'ok', data: {
+      total: 41362, pageNum: 1, pageSize: 20, pages: 2069,
+      list: [{ eventId: '9d1f…4a01', adId: 12, advertiserId: 13, payPrice: 1.1100, ts: 1793664161213 }]
+    } };
+    const respR = { code: 0, msg: 'ok', data: [{
+      adId: 12, advertiserId: 13, budget: 100000.00, redisSpent: 41277, billingSum: 412.77, diff: 0.00, ok: true, note: null
+    }] };
+    return RT.card('接口契约（两个都需新增）',
+      RT.tag('new') + RT.ev('§7 第 18 / 19 行 · §10.3-7 复杂度中'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+        '<div><div class="mb-2">' + RT.api('GET', '/admin/billing-events') + ' ' + RT.badge('new', '计费流水查询') + '</div>' +
+        '<table class="rt-tbl"><thead><tr><th>参数</th><th>说明</th></tr></thead><tbody>' +
+        Object.keys(reqB).map(k => '<tr><td class="mono">' + RT.esc(k) + '</td><td class="rt-hint">' + RT.esc(reqB[k]) + '</td></tr>').join('') +
+        '</tbody></table><div class="mt-2">' + RT.json(respB) + '</div>' +
+        '<div class="rt-hint">注意 <span class="mono">ts</span> 返回的是 <b>epoch 毫秒整数</b>（BIGINT），前端自行按 Asia/Shanghai 格式化。</div></div>' +
+        '<div><div class="mb-2">' + RT.api('GET', '/admin/recon') + ' ' + RT.badge('new', '对账差异') + '（§5.8 FR-H5 亦写作 <span class="mono">POST /admin/recon?date=</span>）</div>' +
+        '<div class="rt-hint mb-2">期望实现：一条 SQL 出 <span class="mono">ad</span> × <span class="mono">billing_event</span> 聚合，再与 Redis <span class="mono">MGET spent:*</span> 比对；' +
+        '必须 <span class="mono">WHERE pay_price IS NOT NULL AND advertiser_id &lt;&gt; 0</span>。</div>' +
+        RT.json(respR) +
+        '<div class="rt-hint mt-2">建议 <span class="mono">redisSpent</span> 直接返回<b>分</b>整数（与 Redis 同单位，避免二次精度损失），' +
+        '由前端 <span class="mono">/100</span> 换算后与 <span class="mono">billingSum</span>（元）比对 —— 本页 mock 已换算成元以贴合 P8 表头。' +
+        RT.ev('FR-C2 · BudgetService.toCents():165') + '</div></div>' +
+      '</div>');
+  }
+
+  /* ===================== 行弹窗 ===================== */
+  function rowModal(eid) {
+    const b = MOCK.BILLING.find(x => x.eventId === eid);
+    if (!b) return;
+    const fb = isFB(b);
+    const link = MOCK.BID_LOG.find(l => String(l.adId) === String(b.adId) && String(l.payPrice) === String(b.payPrice));
+    const event = {
+      eventId: b.eventId, requestId: link ? link.requestId : '—（演示数据未建立 requestId 映射）',
+      ts: b.ts, tsText: b.tsText, region: link ? link.region : '—',
+      adId: b.adId, advertiserId: b.advertiserId,
+      winBid: link ? link.winBid : null, payPrice: b.payPrice,
+      fallback: fb, hasAd: link ? link.hasAd === 1 : true,
+      priceMode: fb ? 2 : 1
+    };
+    RT.modal(
+      '计费事件 · <span class="mono text-[13px]">' + RT.esc(b.eventId) + '</span>' +
+      (fb ? ' ' + RT.badge('muted', '兜底 · 对账剔除') : ' ' + RT.badge('done', '参与对账')),
+      '<dl class="rt-kv mb-3">' +
+        BCOLS.map(c => '<dt>' + RT.esc(c.cn) + ' <span class="mono text-[11px]" style="color:#8a93b3">' + RT.esc(c.col) + '</span></dt>' +
+          '<dd>' + (c.type === 'money' ? (b.payPrice === null ? '<span class="rt-na">NULL（兜底不计费）</span>' : RT.money(b.payPrice, 4)) : bcell(b, c)) + '</dd>').join('') +
+      '</dl>' +
+      (fb
+        ? '<div class="rt-alert warn mb-3"><span>⚠</span><div><b>此行必须从对账中剔除</b>：' +
+          '<span class="mono">pay_price IS NULL</span>' + (b.advertiserId === 0 ? ' 且 <span class="mono">advertiser_id = 0</span>' : '') +
+          '（FR-H6）。若不剔除，<span class="mono">SUM(pay_price)</span> 不受影响但 <span class="mono">COUNT / 曝光</span> 会被兜底广告 999999 污染，' +
+          '导致「曝光有、消耗为 0」的假差异。且 <span class="mono">adId=999999</span> 不在 ad 表 ⇒ 禁止跳详情（FR-G12）。' +
+          '</div></div>'
+        : '<div class="rt-alert done mb-3"><span>✓</span><div>此行参与对账：<span class="mono">pay_price=' + RT.money(b.payPrice, 4) + '</span> 元，' +
+          '已按 <span class="mono">event_id</span> 主键幂等落库；Redis 侧对应扣减 <span class="mono">' + Math.round(Number(b.payPrice) * 100) + ' 分</span>（Lua <span class="mono">DECRBY budget / INCRBY spent</span> 同一脚本内完成）。' +
+          RT.ev('FR-C1 · BudgetService.DEDUCT_LUA:51-65') + '</div></div>') +
+      '<div class="text-[12px] font-bold text-[#3c456b] mb-2">同请求的 Kafka BidEvent 形态' + RT.ev('BidEvent:23-57 · BidService:276-288') + '</div>' +
+      RT.json(event) +
+      '<div class="rt-hint mt-2">对账三方链路：<span class="mono">Redis spent:{adId}:{yyyyMMdd}</span> ←Lua 扣减 · ' +
+      '<span class="mono">billing_event.pay_price</span> ←Kafka billing-recon 组 · ' +
+      '<span class="mono">bid_log.pay_price</span> ←本地有界队列（<b>可丢</b>）⇒ 只有前两者可对账，bid_log 不可作为资金依据。' +
+      RT.ev('§8.1 可丢性 · §9.3 一致性') + '</div>',
+      (link ? '<a class="rt-btn" href="bid-details.html">→ 在 P9 明细中定位该请求</a>' : '') +
+      '<button class="rt-btn primary" onclick="RT.closeModal()">关闭</button>'
+    );
+  }
+
+  /* ===================== 渲染 & 绑定 ===================== */
+  function render() {
+    document.getElementById('state-banner').innerHTML = RT.stateBanner();
+    document.getElementById('page').innerHTML =
+      contractCard() + formCard() + billCard() + ruleCard() + reconCard() + idemCard();
+    bind();
+  }
+
+  function bind() {
+    const form = document.getElementById('flt');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const d = new FormData(form);
+      ['date', 'advertiserId', 'adId'].forEach(k => { F[k] = String(d.get(k) || '').trim(); });
+      F.pageSize = Number(d.get('pageSize')) || 20;
+      F.pageNum = 1;
+      render();
+    };
+    document.getElementById('clr').onclick = () => {
+      F.date = ''; F.advertiserId = ''; F.adId = ''; F.pageNum = 1; F.pageSize = 20;
+      RT.applyState('normal');
+    };
+    const tb = document.querySelector('#rt-bill tbody');
+    if (tb) tb.querySelectorAll('tr[data-evid]').forEach(tr => {
+      tr.style.cursor = 'pointer';
+      tr.onclick = (e) => { if (e.target.tagName !== 'A') rowModal(tr.dataset.evid); };
+    });
+  }
+
+  const st = document.createElement('style');
+  st.textContent =
+    '#rt-bill{min-width:1080px}' +
+    '#rt-recon{min-width:1180px;table-layout:auto}' +
+    '#rt-recon th,#rt-recon td{white-space:nowrap}' +
+    '#rt-recon td:nth-last-child(1){white-space:normal;min-width:210px}' +
+    '#rt-bill tr.is-fb,#rt-recon tr.is-fb{background:#f4f5f8;color:#7b85a8}' +
+    '#rt-bill tr.is-fb:hover{background:#eef0f5}' +
+    '#rt-bill td.is-fb-note{background:#eef0f5;color:#7b85a8;font-size:12px;padding-top:0;padding-bottom:6px}' +
+    '#rt-recon tr.is-bad{background:#fdeceb}' +
+    '#rt-recon td.diff{text-align:right;font-family:"JetBrains Mono",Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.02em}' +
+    '#rt-recon td.diff .num{font-family:inherit;text-align:right}' +
+    '#rt-recon td.diff .num.bad{color:#b3261e;font-weight:700}';
+  document.head.appendChild(st);
+
+  RT.boot({
+    title: '计费事件与对账',
+    crumb: [{ label: '数据与对账', href: 'kafka.html' }, { label: '计费事件 · 对账' }],
+    subtitle: 'P8 · billing_event 分页流水 + Redis spent 差异对账（期望差异 = 0）',
+    state: 'new',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'new'],
+    src: 'docs/requirements-v1-dev.md §6.2 P8 · §5.8 模块 H · 附录 B P8',
+    onState: function () { render(); }
+  });
+
+  document.getElementById('static-alert').innerHTML =
+    '<div class="rt-alert err"><span>⚠️</span><div><b>需新增接口</b>：本页两个数据源 ' +
+    RT.api('GET', '/admin/billing-events') + ' 与 ' + RT.api('GET', '/admin/recon') +
+    ' 在需求文档 §7 中均为【建议新增】。后端只有 <span class="mono">BillingReconConsumer</span> 往 <span class="mono">billing_event</span> 写入，' +
+    '<b>没有任何读接口，也没有对账 SQL / 定时任务</b>（FR-H4 口径仅存在于文档）。' +
+    '以下为<b>演示用 mock 数据</b>，页面不发起网络请求；资金类页面上线前必须等接口与口径评审完成。' +
+    ' ' + RT.ev('§7 第 18/19 行 · FR-E14 / FR-H4 / FR-H5 · §10.3-7') + '</div></div>';
+})();
+</script>
+</body></html>

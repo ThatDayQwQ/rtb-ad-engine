@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据大盘 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .k4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 1200px) { .k4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .kpi-v { font-size: 26px; font-weight: 600; letter-spacing: -.5px; }
+  .kpi-v small { font-size: 12px; font-weight: 400; color: var(--ink-3); margin-left: 3px; }
+  .up { color: var(--ok); } .down { color: var(--fake); }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var M = window.MOCK;
+
+  RT.boot({ page: 'index', title: '数据大盘', crumb: '广告主控制台 /', mount: 'page' });
+  RT.onState(render);
+
+  function kpiCard(c) {
+    var v = c.value === null ? '—'
+      : (c.unit === '%' ? RT.pct(c.value) : (c.unit === '元' ? RT.money(c.value, 2) : RT.int(c.value)));
+    var d = c.delta === null ? '' :
+      '<span class="' + (c.delta >= 0 ? 'up' : 'down') + '">' +
+      (c.delta >= 0 ? '↑' : '↓') + ' ' + Math.abs(c.delta).toFixed(2) + '%</span>' +
+      '<span class="rt-hint">较昨日</span>';
+    return '<div class="rt-kpi">' +
+      '<div class="rt-kpi-l">' + RT.esc(c.label) + RT.badge(c.st, c.ev) + '</div>' +
+      '<div class="kpi-v rt-num" style="' + (c.value === null ? 'color:var(--ink-3)' : '') + '">' + v +
+        (c.unit === '%' ? '' : '<small>' + RT.esc(c.unit) + '</small>') + '</div>' +
+      '<div class="rt-kpi-d">' + d + '</div></div>';
+  }
+
+  /* 静态 SVG 折线图，不引入图表库 */
+  function lineChart(series, labels) {
+    var W = 1120, H = 200, PL = 50, PT = 10, PB = 26;
+    var max = Math.max.apply(null, series);
+    var iw = W - PL - 14, ih = H - PT - PB;
+    var step = iw / (series.length - 1);
+    var yOf = function (v) { return PT + ih - (v / max) * ih; };
+    var xOf = function (i) { return PL + i * step; };
+    var path = series.map(function (v, i) {
+      return (i ? 'L' : 'M') + xOf(i).toFixed(1) + ',' + yOf(v).toFixed(1);
+    }).join(' ');
+    var area = path + ' L' + xOf(series.length - 1).toFixed(1) + ',' + (PT + ih) + ' L' + PL + ',' + (PT + ih) + ' Z';
+    var grid = '';
+    for (var g = 0; g <= 4; g++) {
+      var vv = max * (1 - g / 4), yy = yOf(vv);
+      grid += '<line x1="' + PL + '" y1="' + yy.toFixed(1) + '" x2="' + (W - 14) + '" y2="' + yy.toFixed(1) +
+        '" stroke="#eef0f3"/>' +
+        '<text x="' + (PL - 8) + '" y="' + (yy + 3.5).toFixed(1) + '" text-anchor="end" font-size="10" fill="#86909c">' +
+        RT.int(Math.round(vv)) + '</text>';
+    }
+    var xl = labels.map(function (lb, i) {
+      if (i % 3) return '';
+      return '<text x="' + xOf(i).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="#86909c">' +
+        RT.esc(lb) + '</text>';
+    }).join('');
+    return '<div class="rt-scroll-x"><svg viewBox="0 0 ' + W + ' ' + H +
+      '" style="width:100%;min-width:600px;height:auto" role="img" aria-label="消耗趋势">' + grid +
+      '<path d="' + area + '" fill="#2b5ce6" opacity=".07"/>' +
+      '<path d="' + path + '" fill="none" stroke="#2b5ce6" stroke-width="2" stroke-linejoin="round"/>' +
+      xl + '<line x1="' + PL + '" y1="' + (PT + ih) + '" x2="' + (W - 14) + '" y2="' + (PT + ih) + '" stroke="#d8dbe0"/>' +
+      '</svg></div>';
+  }
+
+  function top5() {
+    var rows = M.TOP5.rows.map(function (r, i) {
+      return '<tr>' +
+        '<td><span class="rank-no ' + (i === 0 ? 'top' : '') + '">' + (i + 1) + '</span></td>' +
+        '<td>' + RT.esc(r.name) + '<div class="rt-hint">' + RT.esc(r.categoryName) + ' · ' +
+          RT.esc(r.regionName) + ' · ' + RT.esc(r.ageBucket) + '</div></td>' +
+        '<td class="n rt-num">' + RT.money(r.cost) + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.pv) + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.click) + '</td>' +
+        '<td class="n rt-num">' + RT.pct(r.ctr) + '</td>' +
+        '<td class="n rt-num">' + RT.money(r.cpm) + '</td></tr>';
+    }).join('');
+    return '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+      '<th style="width:44px">排名</th><th>计划名称</th>' +
+      '<th class="n">消耗</th><th class="n">展现量</th><th class="n">点击量</th>' +
+      '<th class="n">CTR</th><th class="n">CPM</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function normal() {
+    return '<div class="k4 mb16">' + M.DASH.cards.map(kpiCard).join('') + '</div>' +
+
+      '<div class="rt-card mb16">' +
+        '<div class="rt-card-h"><span class="rt-card-t">' + RT.esc(M.DASH.trendTitle) + '</span>' +
+        RT.badge('partial', '消耗数据已按小时落库，缺一个聚合查询接口') +
+        '<span class="rt-card-tools rt-hint">数据更新于 ' + RT.esc(M.DASH.updatedAt) + '</span></div>' +
+        '<div class="rt-card-b">' + lineChart(M.DASH.spend, M.DASH.hours) + '</div>' +
+      '</div>' +
+
+      '<div class="rt-card">' +
+        '<div class="rt-card-h"><span class="rt-card-t">今日消耗 Top 5 计划</span>' +
+        RT.badge('partial', '需聚合查询接口返回排名与汇总数据') + '</div>' +
+        '<div class="rt-card-b tight">' + top5() + '</div>' +
+      '</div>' +
+
+      '<div class="rt-hint mt16">本页数据为演示模拟值；点击图表与列表右上角的标记可查看该功能当前是否可用。</div>';
+  }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="k4 mb16">' + [0, 1, 2, 3].map(function () {
+        return '<div class="rt-kpi"><div class="rt-sk" style="width:46%"></div>' +
+          '<div class="rt-sk" style="width:64%;height:26px;margin-top:10px"></div>' +
+          '<div class="rt-sk" style="width:34%;margin-top:8px"></div></div>';
+      }).join('') + '</div>' +
+        '<div class="rt-card"><div class="rt-card-b">' + RT.skeletonBars(10) + '</div></div>' +
+        '<div class="rt-card mt16"><div class="rt-card-b tight"><table class="rt-tbl"><tbody>' +
+        RT.skeleton(5, 6) + '</tbody></table></div></div>';
+      return;
+    }
+
+    if (state === 'empty') {
+      host.innerHTML = '<div class="k4 mb16">' + M.DASH.cards.map(function (c) {
+        return '<div class="rt-kpi"><div class="rt-kpi-l">' + RT.esc(c.label) + RT.badge(c.st, c.ev) + '</div>' +
+          '<div class="kpi-v rt-num" style="color:var(--ink-3)">—</div></div>';
+      }).join('') + '</div>' +
+        RT.emptyBox('今天还没有投放数据',
+          '计划开始投放后，这里会展示消耗、展现与点击趋势。',
+          '去新建计划', 'btn-new');
+      var b = document.getElementById('btn-new');
+      if (b) b.onclick = function () { location.href = 'campaign-form.html'; };
+      return;
+    }
+
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('数据加载失败',
+        '服务返回「系统繁忙，请稍后重试」，请稍后重新加载。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); RT.toast('已重新加载'); };
+      return;
+    }
+
+    host.innerHTML = normal();
+  }
+})();
+</script>
+</body>
+</html>

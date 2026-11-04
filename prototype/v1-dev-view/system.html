@@ -1,0 +1,415 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>配置 · 熔断 · 种子数据 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="pg"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P6 + P11 · 系统配置 / 熔断状态 / 种子数据（需求文档 §5.7 模块 G ·
+ *            §5.9 模块 I · §6.2 P6/P11 · §9.4 可观测性 · §9.5 安全 · §11）
+ * 数据源：MOCK.SYSTEM.{config,seed,middleware,security} +
+ *         MOCK.RESILIENCE.{breaker,timeouts,fallbackChain,exits,faultScenarios}
+ * ⚠️ 本页禁止画 P99 曲线（§11-7 无埋点，画了就是编数字）。
+ * ======================================================================== */
+(function () {
+  'use strict';
+  const M = window.MOCK, SY = M.SYSTEM, RS = M.RESILIENCE, RTw = window.RT;
+
+  /* ---------------- ① 生效配置表 ---------------- */
+  function configCard(state) {
+    const cfg = SY.config;
+    const warnKey = cfg.filter(c => c.note.indexOf('@Value') >= 0);
+    /* 分组映射改由 mock 单点定义（application.yml 的 rtb.* 层级是事实，不是展示偏好），
+       页面不再各自用键名前缀猜一套 */
+    const GROUPS = SY.CONFIG_GROUPS, groupOf = SY.configGroupOf;
+    const gLabel = (k) => {
+      const g = groupOf(k), hit = GROUPS.filter(x => x.k === g)[0];
+      return hit ? hit.label : '其他';
+    };
+    const rows = state === 'loading' ? RTw.skeleton(6, 4)
+      : state === 'error' ? RTw.errRow(4)
+        : state === 'empty' ? RTw.emptyRow(4, '无「运行时可查」的配置', '配置值来自 application.yml:111-163 的静态阅读，后端没有配置查询接口（' + RTw.ev('附录 B「生效配置」') + '）')
+          : cfg.map((c, i) => {
+            const warn = c.note.indexOf('⚠') >= 0;
+            return '<tr' + (warn ? ' style="background:#fffaf5"' : '') + '>' +
+              '<td class="mono text-[12px] font-semibold">' + RTw.esc(c.k) + '</td>' +
+              '<td class="mono"><span class="rt-chip' + (warn ? ' off' : '') + '">' + RTw.esc(c.v) + '</span></td>' +
+              '<td class="text-[12px]">' + RTw.esc(c.note) + '</td>' +
+              '<td class="text-[11.5px] text-[#66709a]">' + RTw.esc(gLabel(c.k)) + '</td></tr>';
+          }).join('');
+    return RTw.card('① 当前生效配置（' + cfg.length + ' 项 · 只读）', RTw.tag('partial', '无配置查询接口'),
+      '<div class="rt-alert info mb-4"><span>◇</span><div>值全部来自 <code class="mono">application.yml:111-163</code> 的<b>静态阅读</b>，' +
+      '不是从 <code class="mono">/actuator/configprops</code> 取的 —— 该端点未在当前暴露清单里。' +
+      '需求文档明确：<b>以 yml 实际键为准，不要照抄注释</b>（' + RTw.ev('§11-8 · 附录 B') + '）。</div></div>' +
+      '<div class="rt-scroll-x" style="max-height:420px;overflow:auto"><table class="rt-tbl"><thead><tr>' +
+      '<th style="min-width:230px">配置键</th><th>值</th><th>说明 / 为什么是这个值</th><th>分组</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      (warnKey.length && state === 'normal'
+        ? '<div class="rt-alert warn mt-4"><span>⚠</span><div><b>存在被引用但未在 yml 定义的 key（' + RTw.tag('partial', '§11-8 / FR-I8') + '）</b>：' +
+        warnKey.map(w => '<div class="text-[12.5px] mt-1"><code class="mono font-bold">' + RTw.esc(w.k) + '</code> = ' + RTw.esc(w.v) +
+          ' ⇒ 靠 <code class="mono">@Value</code> 默认值生效（' + RTw.ev('BidService:67-68') + '）。' +
+          '注释里另外提到的 <code class="mono">rtb.timeout.db-ms</code> / <code class="mono">rtb.timeout.redis-ms</code> 是历史名，yml 中不存在。' +
+          '<b>要改这个阈值现在得改代码或加启动参数</b> → ' + RTw.ev('§11.2 Q13') + '</div>').join('') + '</div></div>'
+        : '') +
+      '<div class="grid lg:grid-cols-4 gap-3 mt-4">' +
+      ['rtb.fallback.enabled', 'rtb.fallback.force', 'rtb.detail.sync-insert', 'rtb.circuit-breaker.impl'].map(k => {
+        const c = cfg.filter(x => x.k === k)[0] || {};
+        return '<div class="rt-flow-node" style="border-left-color:#3a48a0"><div class="t mono text-[11.5px]">' + k + '</div>' +
+          '<div class="d"><span class="mono font-bold">' + RTw.esc(c.v || '—') + '</span><br>' + RTw.esc(c.note || '') + '</div></div>';
+      }).join('') + '</div>' +
+      '<div class="rt-hint mt-3">这四个是「对照实验开关全集」（FR-I7）：存在目的是<b>回退到优化前行为以产出 A/B 对照值</b>，不是遗留代码。' +
+      RTw.ev('application.yml:119-150') + '</div>',
+      { right: RTw.ev('§5.9 FR-I7/I8 · §6.2 P6 · application.yml:111-163') });
+  }
+
+  /* ---------------- ② 熔断器状态 ---------------- */
+  function breakerCard(state) {
+    const B = RS.breaker;
+    const badge = (s) => '<span class="rt-state ' + s + '">' + s + '</span>';
+    const normalSet = B.slice(0, 2), drillSet = B.slice(2);
+    const table = (rows) => '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+      ['资源名', '状态', 'impl', '包裹的调用', '慢调用阈值', '判定口径', '证据'].map(h => '<th>' + h + '</th>').join('') +
+      '</tr></thead><tbody>' + rows.map((b, i) => {
+        return '<tr' + (b.alarm ? ' style="background:#fff6f5"' : '') + '>' +
+          '<td class="mono font-semibold text-[12px]">' + b.resource + '</td>' +
+          '<td>' + badge(b.state) + '</td>' +
+          '<td class="mono text-[12px]">' + b.impl + '</td>' +
+          '<td class="text-[12px]"><code class="mono">' + b.wraps + '</code></td>' +
+          '<td class="n mono">' + b.slow + ' ms</td>' +
+          '<td class="text-[12px]">' + RTw.esc(b.metric) + '</td>' +
+          '<td>' + RTw.ev(b.src) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+
+    const grid = '<div class="grid lg:grid-cols-2 gap-4">' +
+      [normalSet[0], normalSet[1]].map(b => '<div class="rt-flow-node" style="border-left-color:' + (b.state === 'CLOSED' ? '#0c7a63' : '#b3261e') + '">' +
+        '<div class="t"><span class="mono">' + b.resource + '</span> ' + badge(b.state) + '</div>' +
+        '<div class="d">impl <code class="mono">' + b.impl + '</code> · 包裹 <code class="mono">' + b.wraps + '</code><br>' +
+        '慢调用阈值 <b>' + b.slow + 'ms</b> · ' + RTw.esc(b.metric) +
+        '<div class="mt-1">' + RTw.ev(b.src) + '</div></div></div>').join('') + '</div>';
+
+    const drill = '<div class="mt-5"><div class="text-[13px] font-bold mb-2">S4 演练下的形态（' + RTw.ev('bench_fallback.py:27') + '）</div>' +
+      table(drillSet) +
+      '<div class="rt-alert err mt-3"><span>⚠</span><div><b>这两行不是当前真实状态</b>，是演练时的<b>预期形态</b>：' +
+      'DB RT 打满 800ms ⇒ 慢调用比例越 0.5 ⇒ <code class="mono">rtb:db:candidates</code> 开闸 5s；Redis 侧冷却到期后放 1 个探活（HALF_OPEN）。' +
+      '因为<b>没有状态查询接口</b>，前端连「当前是否开闸」都拿不到，只能靠兜底率反推。' + RTw.ev('FR-G15 · §6.2 P11') + '</div></div></div>';
+
+    return RTw.card('② 熔断器状态 ' + RTw.api('GET', '/admin/breaker'), RTw.tag('new', '⚠️ 需新增接口 GET /admin/breaker'),
+      '<div class="rt-alert err mb-4"><span>⚠</span><div><b>整块状态为「需后端补接口」</b>：Sentinel 实现<b>没有对外状态查询</b>，' +
+      '<code class="mono">BreakerGate.impl()</code> 只在启动日志出现一次（' + RTw.ev('FR-G15 · §7-22 · BreakerGate:48-49') + '）。' +
+      '成本评估「中」：需读 <code class="mono">DegradeRuleManager / ClusterBuilder</code>（' + RTw.ev('§10.3-8') + '）。下面这张表是<b>按配置推算</b>的演示形态，不是实时读数。</div></div>' +
+      grid +
+      '<div class="mt-5"><div class="text-[13px] font-bold mb-2">两个 Gate 的装配口径</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>结论</th><th>验收标准</th><th>证据</th></tr></thead><tbody>' +
+      '<tr><td>按依赖分粒度熔断</td><td class="text-[12px]">DB 与 Redis 两个<b>互相独立</b>的 Gate（不同资源名/不同熔断器）：Redis 挂不会短路 DB，反之亦然</td><td>' + RTw.ev('FR-G5 · CircuitBreakerConfig:35-54') + '</td></tr>' +
+      '<tr><td>慢调用比例模式</td><td class="text-[12px]"><code class="mono">DEGRADE_GRADE_RT</code> + count=慢阈值ms + slowRatio=0.5 + minRequestAmount=5 + statIntervalMs=1000；<code class="mono">timeWindow = cooldown-ms/1000</code>（<b>Sentinel 只吃秒</b>）</td><td>' + RTw.ev('FR-G8 · SentinelRuleConfig:70-99') + '</td></tr>' +
+      '<tr><td>阈值与超时对齐</td><td class="text-[12px]"><code class="mono">db-slow-rt-ms=800</code> 与 <code class="mono">MAX_EXECUTION_TIME(800)</code> 对齐；原 200ms 会在 16 并发正常流量下误开闸 ⇒ <b>96% 请求被短路</b></td><td>' + RTw.ev('FR-G9 · application.yml:133-139') + '</td></tr>' +
+      '<tr><td>短路不回报失败</td><td class="text-[12px]">catch 顺序必须 <code class="mono">BreakerOpenException</code> 在前、<code class="mono">Exception</code> 在后，否则冷却时间走不完</td><td>' + RTw.ev('FR-G7 · BreakerGate:22-33') + '</td></tr>' +
+      '<tr><td>双实现可切换</td><td class="text-[12px]"><code class="mono">impl: sentinel</code>（默认）/ <code class="mono">local</code>（自写连续失败计数，CLOSED→OPEN→HALF_OPEN，探活名额独占，保留作 A/B 基线）</td><td>' + RTw.ev('FR-G10 · CircuitBreaker:20-83') + '</td></tr>' +
+      '</tbody></table></div></div>' +
+      (state === 'partial' ? drill : '<div class="rt-alert warn mt-5"><span>◐</span><div>切到「部分实现」状态可看 <b>S4 演练下 OPEN / HALF_OPEN 的预期形态</b>（同一份 mock 的另外两行）。</div></div>') +
+      '<div class="rt-alert info mt-4"><span>◇</span><div>熔断状态与 <code class="mono">.rt-state</code> 样式三值固定 <code class="mono">CLOSED / OPEN / HALF_OPEN</code>，与 local 状态机口径一致；Sentinel 侧无对外状态枚举。' + RTw.ev('§8.2 熔断状态') + '</div></div>',
+      { right: RTw.ev('§5.7 FR-G5/G7/G8/G9/G10 · §6.2 P11') });
+  }
+
+  /* ---------------- ③ 超时预算链 ---------------- */
+  function timeoutCard() {
+    const T = RS.timeouts;
+    /* 数值取 mock 的 ms 字段（与 value 展示串同源），不再从 "1 s"/"800 ms" 字符串解析，
+       避免与 bid-simulator 的 deadline 参考线各解析一套、口径漂移 */
+    const max = Math.max.apply(null, T.map(t => t.ms));
+    const nodes = T.map((t, i) => '<div class="rt-flow-node" style="border-left-color:' +
+      (t.role === 'deadline' ? '#b3261e' : i === T.length - 1 ? '#0c7a63' : '#3a48a0') + '">' +
+      '<div class="t">' + (i + 1) + '. ' + t.layer + (t.role === 'deadline' ? ' ' + RTw.badge('err', 'SLA 闸门') : '') + '</div>' +
+      '<div class="d"><span class="mono font-bold" style="font-size:14px">' + t.value + '</span><br>' +
+      '<span style="word-break:break-all">' + RTw.esc(t.how) + '</span>' +
+      '<div class="mt-1">' + RTw.ev(t.src) + '</div></div></div>');
+    const flow = '<div class="rt-flow">' + nodes.map((n, i) => n + (i < nodes.length - 1 ? '<span class="rt-flow-arrow">›</span>' : '')).join('') + '</div>';
+    const bars = T.map(t => {
+      const v = t.ms;
+      return '<div class="mb-2.5"><div class="flex items-center justify-between text-[12px] mb-1">' +
+        '<span class="font-semibold">' + t.layer + '</span><span class="mono">' + t.value +
+        ' <span style="color:#8a93b3">= ' + v.toLocaleString('zh-CN') + 'ms</span></span></div>' +
+        '<div class="rt-lat"><i style="width:' + Math.max(2, v / max * 100).toFixed(1) + '%"></i></div></div>';
+    }).join('');
+
+    return RTw.card('③ 超时预算链（M9 后全部下沉驱动层，链路内无应用级线程池）', RTw.tag('done'),
+      '<div class="rt-alert err mb-4"><span>⚠</span><div><b>1000ms 是总预算</b>：' +
+      '<code class="mono">deadline = 入链 + rtb.timeout.total-ms</code>，超期即 break 走兜底（FR-G1 · BidService:132,200-202）。' +
+      '往下依次是 <b>DB 800ms（服务端 hint）→ MyBatis 1s → 全局 SQL 3s → JDBC socket 3s / Hikari 借出 3s</b>，Redis 侧独立 <b>200ms</b>。' +
+      '链条刻意「外层大于内层」：先由内层精确中断，外层只是保险丝。</div></div>' +
+      flow +
+      '<div class="grid lg:grid-cols-2 gap-5 mt-5"><div><div class="text-[13px] font-bold mb-2">阈值相对长度（同一刻度）</div>' + bars + '</div>' +
+      '<div><div class="text-[13px] font-bold mb-2">两个双闸门要点</div><dl class="rt-kv">' +
+      '<dt>hint 作用范围</dt><dd><code class="mono">MAX_EXECUTION_TIME(800)</code> 与 <code class="mono">timeout="1"</code> <b>只作用于 findCandidates</b>；其他 SQL 走全局 <code class="mono">default-statement-timeout=3s</code> ' + RTw.ev('FR-G2 · application.yml:84') + '</dd>' +
+      '<dt>超时后发生什么</dt><dd>MySQL error 3024 中断 → 抛异常 → <b>记一次 DB 失败喂熔断</b>（与慢调用比例共用同一个 Gate） ' + RTw.ev('AdMapper.xml:23-27 · 出口 #3') + '</dd>' +
+      '<dt>MyBatis 为何是 1s</dt><dd>客户端超时是秒级、最小 1s ⇒ 真正精确的闸门是服务端 hint，不是它 ' + RTw.ev('AdMapper.xml:29') + '</dd>' +
+      '<dt>Redis 200ms 与熔断 100ms</dt><dd><code class="mono">redis-slow-rt-ms=100</code> 须<b>显著小于</b> 200ms，否则「慢但没超时」的调用不进统计 ' + RTw.ev('FR-G9') + '</dd>' +
+      '</dl></div></div>',
+      { right: RTw.ev('§5.7 FR-G1~G4 · §4.6 超时链条 · application.yml:24,33,49,84,118') });
+  }
+
+  /* ---------------- ④ 种子数据与中间件 ---------------- */
+  function seedCard() {
+    const S = SY.seed, MW = SY.middleware;
+    return RTw.card('④ 种子数据与中间件', RTw.tag('partial', 'seed 有 4 处失真'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+      ['文件 / 工具', '作用', '量级', '⚠ 注意点'].map(h => '<th>' + h + '</th>').join('') +
+      '</tr></thead><tbody>' +
+      S.map(s => '<tr><td class="mono text-[12px] font-semibold">' + s.file + '</td><td class="text-[12px]">' + RTw.esc(s.what) + '</td>' +
+        '<td class="text-[12px] mono">' + RTw.esc(s.vol) + '</td>' +
+        '<td class="text-[12px]" style="color:#6f4800">' + RTw.esc(s.warn) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-5">' +
+      MW.map(m => '<div class="rt-flow-node" style="border-left-color:#9a6400"><div class="t mono">' + m.c + '</div>' +
+        '<div class="d"><code class="mono">' + m.img + '</code><br>' + RTw.esc(m.key) +
+        '<div class="mt-1.5" style="color:#b3261e">风险：' + RTw.esc(m.risk) + '</div></div></div>').join('') +
+      '</div>' +
+      '<div class="rt-alert warn mt-4"><span>◐</span><div><b>Redis <code class="mono">maxmemory 512mb + noeviction</code> 是「必须定时清理 key」的根因</b>：' +
+      '内存满即写被拒，所以 <code class="mono">BudgetKeyCleaner</code> 每天 01:00 SCAN + UNLINK 保留今天+昨天（FR-C12/FR-I5）。' +
+      'Kafka <code class="mono">replicas=1</code> + 无持久化 ⇒ 整套是 <b>demo 级</b>，需求文档明确不作生产容错主张。' + RTw.ev('docker-compose.yml:41-48,86-94,102-106') + '</div></div>' +
+      '<div class="rt-alert info mt-3"><span>◇</span><div>演示数据选型未拍板（' + RTw.ev('§11.2 Q14') + '）：seed 200 条（快但 4 处失真，见 ' +
+      '<a class="underline" href="targeting.html">定向页的可达性体检</a>）vs <code class="mono">tools/gen_ad_data.py</code> 50 万条（长尾出价可演示二价，导数约 3 分钟）。' +
+      '本原型 P1 正常场景采用后者形态。</div></div>',
+      { right: RTw.ev('§5.9 FR-I1~I5 · sql/* · docker-compose.yml') });
+  }
+
+  /* ---------------- ⑤ 兜底三级收敛 + 7 个失败出口 ---------------- */
+  function fallbackCard() {
+    const F = RS.fallbackChain, X = RS.exits;
+    return RTw.card('⑤ 兜底三级收敛 · 7 个失败出口', RTw.tag('done'),
+      '<div class="rt-flow">' +
+      F.map((f, i) => '<div class="rt-flow-node" style="border-left-color:' + (i === 0 ? '#0c7a63' : i === 1 ? '#3a48a0' : '#b3261e') + '">' +
+        '<div class="t">L' + f.level + ' · ' + f.name + '</div><div class="d">' + RTw.esc(f.detail) + '<div class="mt-1">' + RTw.ev(f.src) + '</div></div></div>' +
+        (i < F.length - 1 ? '<span class="rt-flow-arrow">↓ 解析失败/缺失</span>' : '')).join('') +
+      '</div>' +
+      '<div class="rt-alert done mt-4"><span>✓</span><div>兜底广告固定内容：<code class="mono">adId=999999 · advertiserId=0 · 兜底保底广告 · mobile · bid=0.01</code>。' +
+      '<b>它不存在于 ad 表</b> ⇒ 任何「点广告跳详情」的逻辑必须先判断 <code class="mono">fallback===true</code>（' + RTw.ev('FR-G12 · 附录 B 跨页面约束 5') + '）。' +
+      'L3 只在 <code class="mono">rtb.fallback.enabled=false</code> 时出现，即 A/B 对照组 → ' + RTw.ev('§11-1') + '。</div></div>' +
+      '<div class="text-[13px] font-bold mt-5 mb-2">7 个失败出口（全部发事件，全部 priceMode=2）</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>#</th><th>触发条件</th><th>hasAd / fallback</th><th>证据</th></tr></thead><tbody>' +
+      X.map(x => '<tr><td class="mono font-bold">' + x.no + '</td><td class="text-[12px]">' + RTw.esc(x.cond) + '</td>' +
+        '<td class="text-[12px] mono">hasAd=true · fallback=true ' + RTw.badge('warn', '不计费 payPrice=null') + '</td>' +
+        '<td>' + RTw.ev(x.ev) + '</td></tr>').join('') +
+      '<tr style="background:#fff6f5"><td class="mono font-bold">—</td>' +
+      '<td class="text-[12px]">以上任一路径且 <code class="mono">fallback.enabled=false</code></td>' +
+      '<td class="text-[12px] mono">hasAd=<b>false</b> · fallback=false（A/B 对照组）' + RTw.badge('err', '⚠ §11-1 卡死风险') + '</td>' +
+      '<td>' + RTw.ev('BidService:379-389') + '</td></tr>' +
+      '</tbody></table></div>',
+      { right: RTw.ev('§5.7 FR-G11/G12/G13 · §4.6 失败出口全景') });
+  }
+
+  /* ---------------- ⑥ 四场景故障演练 ---------------- */
+  function drillCard(state) {
+    const FS = RS.faultScenarios;
+    const kind = (a) => a === 'request'
+      ? { tone: 'done', t: '可在前端注入', how: '只改请求参数，无需运维动作' }
+      : a === 'none' ? { tone: 'muted', t: '默认基线', how: '服务默认参数即为 S1' }
+        : a === 'restart' ? { tone: 'warn', t: '需重启服务', how: '运维动作：改启动参数再起' }
+          : { tone: 'err', t: '需改库（DDL）', how: '运维动作：直接动索引，演练后须重建' };
+    return RTw.card('⑥ 四场景故障演练（空广告率 A/B）', RTw.tag('partial', '无故障注入接口'),
+      '<div class="rt-alert warn mb-4"><span>⚠</span><div><b>没有 <code class="mono">POST /admin/fault/inject</code></b>（' + RTw.tag('new', 'FR-G16 需新增') + '）。' +
+      '现实现要求<b>人工改启动参数或改库</b>，所以本页只有 S2 是「前端就能演」的，S3/S4 必须标注为运维动作。' + RTw.ev('bench_fallback.py:20-29 · §6.2 P11') + '</div></div>' +
+      '<div class="grid lg:grid-cols-4 gap-3">' +
+      FS.map(f => {
+        const k = kind(f.action);
+        return '<div class="rt-flow-node" style="border-left-color:' +
+          (f.action === 'request' ? '#0c7a63' : f.action === 'ddl' ? '#b3261e' : f.action === 'restart' ? '#9a6400' : '#8a93b3') + '">' +
+          '<div class="t">' + f.key + ' · ' + f.name + '</div>' +
+          '<div class="d"><span class="rt-chip ' + (f.action === 'request' ? 'on' : 'off') + '">' + k.t + '</span>' +
+          '<div class="mt-1"><code class="mono">' + RTw.esc(f.how) + '</code></div>' +
+          '<div class="mt-1">' + k.how + '</div>' +
+          '<div class="mt-1">期望响应形态 <code class="mono">mode=' + f.mode + '</code></div></div></div>';
+      }).join('') + '</div>' +
+      '<div class="mt-4 flex items-center gap-3 flex-wrap">' +
+      '<a class="rt-btn primary" href="bid-simulator.html">→ 去竞价模拟台执行 S2（region 填 999999）</a>' +
+      '<span class="rt-hint">S2 是唯一纯请求级注入：造空候选 ⇒ 走出口 #4 ⇒ 兜底</span>' +
+      '</div>' +
+      '<div class="text-[13px] font-bold mt-5 mb-2">强制兜底开关说明（改配置类，非请求类）</div>' +
+      '<div class="grid lg:grid-cols-2 gap-3">' +
+      [['rtb.fallback.force=true', '每次请求直接兜底，模拟「依赖全面故障」——对应出口 #1，不触达 DB/Redis', 'warn'],
+      ['rtb.fallback.enabled=false', 'A/B 对照组：失败出口返回 hasAd=false。<b>⚠ 会触发 §11-1 消费组卡死</b>', 'err']].map(x =>
+        '<div class="rt-alert ' + x[2] + '"><span>⚙</span><div><code class="mono font-bold">' + x[0] + '</code><div class="text-[12.5px] mt-0.5">' + x[1] + '</div></div></div>').join('') +
+      '</div>',
+      { right: RTw.ev('§6.2 P11 · tools/bench_fallback.py:1-31') });
+  }
+
+  /* ---------------- ⑦ 可观测性缺口 ---------------- */
+  function obsCard() {
+    const gap = [
+      ['/actuator/health', 'GET', 'done', 'status + components（show-details: always）', 'application.yml:88-94', 'DB / Redis 指示器由 Boot 自动配置；<b>Kafka 无官方指示器 ⇒ 实际组件集合需实测</b> → ' + RTw.ev('§11.2 Q12')],
+      ['/actuator/info', 'GET', 'partial', '未配置内容 ⇒ 可能是空对象 <code class="mono">{}</code>', 'application.yml:90', '别把这个空对象当「服务信息」卖点'],
+      ['/actuator/metrics', 'GET', 'done', '可枚举指标名清单，可按名取 <code class="mono">/metrics/{name}</code>', 'application.yml:90', '只有 Boot 自带指标；标签 <code class="mono">application=rtb-engine</code>'],
+      ['/actuator/prometheus', 'GET', 'partial', '<b>实际 404</b>：配置里暴露了，但 pom 缺 <code class="mono">micrometer-registry-prometheus</code>', 'application.yml:91 vs pom.xml', 'UI 若放这个入口<b>必须标注「未启用」</b>（§6.2 P6 / §11-7）']
+    ];
+    const rows2 = [
+      ['业务自定义指标', 'new', '全项目<b>无 MeterRegistry</b> ⇒ 兜底率、熔断开闸次数、明细丢弃数均无指标', '§9.4 · pom.xml:38 注释「P99 埋点指标出口」'],
+      ['P99 延迟', 'new', '<b>无法从代码提取</b>：分段耗时埋点已注释、<code class="mono">Result.cost</code> 恒 null ⇒ 本页不画 P99 曲线', '§11-7 · BidService:487-494'],
+      ['链路追踪', 'new', '只有 <code class="mono">requestId / eventId</code> 可作关联键，无 traceId 体系', '§9.4'],
+      ['缓冲队列计数', 'partial', '<code class="mono">droppedTotal()/flushedTotal()</code> 存在但无 HTTP / 指标出口', 'FR-F6 · BidDetailBuffer:112-119'],
+      ['熔断状态查询', 'new', '仅启动日志一行，无 <code class="mono">/admin/breaker</code>', 'FR-G15 · BreakerGate:48-49'],
+      ['慢查询日志', 'done', '容器级：MySQL <code class="mono">--slow-query-log=1 --long-query-time=0.1</code>', 'docker-compose.yml:53-54'],
+      ['消费组 lag', 'done', '<code class="mono">GET /admin/kafka/lag</code> ⇒ <a class="underline" href="kafka.html">旁路监控台在用</a>', 'FR-E13']
+    ];
+    const dot = (s) => ({ done: 'rt-dot-done', partial: 'rt-dot-partial', new: 'rt-dot-new' })[s];
+    return RTw.card('⑦ 可观测性现状与缺口（诚实清单）', RTw.tag('partial'),
+      '<div class="text-[13px] font-bold mb-2">actuator 端点四行（三行可用，一行 404）</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>路径</th><th>方法</th><th>状态</th><th>实际能拿到什么</th><th>证据</th><th>前端注意</th></tr></thead><tbody>' +
+      gap.map(g => '<tr' + (g[0] === '/actuator/prometheus' ? ' style="background:#fff6f5"' : '') + '>' +
+        '<td class="mono font-semibold text-[12px]">' + g[0] + '</td><td class="mono">' + g[1] + '</td>' +
+        '<td>' + RTw.tag(g[2]) + '</td><td class="text-[12px]">' + g[3] + '</td><td>' + RTw.ev(g[4]) + '</td>' +
+        '<td class="text-[12px]">' + g[5] + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="text-[13px] font-bold mt-5 mb-2">能力维度</div>' +
+      '<div class="grid lg:grid-cols-2 gap-x-5 gap-y-2">' +
+      rows2.map(r => '<div class="flex items-start gap-2.5 py-1.5" style="border-bottom:1px dashed var(--line-soft)">' +
+        '<i class="rt-dot ' + dot(r[1]) + '" style="margin-top:6px"></i>' +
+        '<div style="flex:1"><div class="flex items-center gap-2"><span class="text-[13px] font-semibold">' + r[0] + '</span>' + RTw.tag(r[1]) + '</div>' +
+        '<div class="text-[12px] text-[#4a5378] mt-0.5">' + r[2] + '</div>' +
+        '<div class="mt-1">' + RTw.ev(r[3]) + '</div></div></div>').join('') +
+      '</div>' +
+      '<div class="rt-alert err mt-4"><span>⚠</span><div><b>本页没有 P99 曲线、没有吞吐/QPS 数字</b> —— ' +
+      '§11-7 判定「P99 主张落不了地」：无 <code class="mono">micrometer-registry-prometheus</code>、无 <code class="mono">MeterRegistry</code>、分段耗时埋点已注释。' +
+      '编一条曲线比不画更容易被面试官问穿。真实可报的只有 <code class="mono">/bid</code> 顶层 <code class="mono">wallMs</code>（' + RTw.ev('附录 B「耗时」行 · §11-19') + '）。</div></div>',
+      { right: RTw.ev('§9.4 可观测性 · §6.2 P6 · §11.1-7') });
+  }
+
+  /* ---------------- ⑧ 安全与权限 ---------------- */
+  function secCard(state) {
+    const SC = SY.security;
+    const sim = state === 'perm'
+      ? '<div class="rt-alert warn mb-4"><span>🔒</span><div><b>模拟态（非真实行为）</b>：需求文档证实后端<b>没有</b>认证与授权 ⇒ <b>不存在 401/403 分支</b>。' +
+      '这一屏表达的是「若产品决定加登录」的形态，上线前必须等后端补认证。' + RTw.ev('§9.5 · FR-安全 8 行 · §11.2 Q7') + '</div></div>' : '';
+    return RTw.card('⑧ 安全与权限（后端代码事实）', RTw.tag('new', '无认证无授权'),
+      sim +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>项</th><th>现状</th><th>代码事实</th></tr></thead><tbody>' +
+      SC.map(s => {
+        const hl = s.state === 'new' ? ' style="background:#fffbf7"' : '';
+        return '<tr' + hl + '><td class="font-semibold text-[12.5px]">' + s.item + '</td>' +
+          '<td>' + RTw.tag(s.state, ({ done: '已实现（良好）', partial: '部分实现', new: '缺口' })[s.state]) + '</td>' +
+          '<td class="text-[12px]">' + RTw.esc(s.detail) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      [['结论 1', '原型<b>不做登录态</b>：全站无鉴权 ⇒ 任何「未登录/无权限」UI 都是模拟态。', 'new'],
+      ['结论 2', '数据隔离缺失：<code class="mono">advertiserId</code> 只是筛选条件，不传即看全量。', 'new'],
+      ['结论 3', '注入防护是真的好：全量 <code class="mono">#{}</code> 参数化 + <code class="mono">&lt;foreach&gt;</code> + LIKE CONCAT。', 'done']].map(x =>
+        '<div class="rt-flow-node" style="border-left-color:' + (x[2] === 'done' ? '#0c7a63' : '#9c2b8f') + '">' +
+        '<div class="t">' + x[0] + '</div><div class="d">' + x[1] + '</div></div>').join('') +
+      '</div>' +
+      '<div class="rt-alert info mt-4"><span>◇</span><div>中间件凭据与部署形态均为 demo：MySQL 空密码 + <code class="mono">MYSQL_ROOT_HOST=%</code>、Redis 无密码、Kafka PLAINTEXT；' +
+      '代码注释已声明<b>「切勿用于任何非本地环境」</b>（' + RTw.ev('§9.5 敏感信息 · docker-compose.yml:29') + '）。' +
+      '前后端分离部署还需补 CORS（当前零配置，' + RTw.ev('§10.3-10') + '）。</div></div>',
+      { right: RTw.ev('§9.5 安全与权限 · MOCK.SYSTEM.security') });
+  }
+
+  /* ---------------- ⑨ 需新增接口汇总（new 态） ---------------- */
+  const COST = {
+    '/admin/breaker': '中：Sentinel 侧需读 DegradeRuleManager / ClusterBuilder（local 侧才有状态）',
+    '/admin/kafka/counts': '低：三张表 COUNT(*)，注意 bid_log 全表扫',
+    '/admin/targeting/values': '低：SQL 已写好，无调用方',
+    '/admin/balance': '低：getBalance() 已存在，只是没有 HTTP 出口',
+    '/admin/budget/reset': '低：UNLINK budget/spent:{ad}:{today}',
+    '/admin/bid-log': '中：需补时间索引或强制窄时间窗',
+    '/admin/billing-events': '中：billing_event 只有 PK',
+    '/admin/recon': '中：口径在文档里，无 SQL / 无定时任务',
+    '/admin/stats/hourly': '低：PK 即 (stat_hour, ad_id)，可直接范围扫'
+  };
+  function missingCard() {
+    const need = M.APIS.filter(a => a.st === 'new');
+    const mine = need.filter(a => a.page === 'P6' || a.page === 'P11');
+    return RTw.card('需新增接口汇总（本页 P11 半区 + 全站）', RTw.tag('new'),
+      '<div class="rt-alert err mb-4"><span>⚠</span><div><b>P11 韧性演练台整页可开发性 = 「需新增接口」</b>：' +
+      '熔断状态（FR-G15）与故障注入（FR-G16）都无 HTTP 出口；P6 半区只有 3 个 actuator 是真接口，' +
+      '「当前生效配置」需求文档写明要<b>前端硬编码</b>。' + RTw.ev('§6.3 页面→接口映射总表 P6/P11') + '</div></div>' +
+      '<div class="text-[13px] font-bold mb-2">直接支撑本页的 ' + mine.length + ' 个</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>方法</th><th>路径</th><th>用途</th><th>期望出参</th><th>为什么缺</th><th>实现成本</th></tr></thead><tbody>' +
+      mine.map(a => '<tr style="background:#fffbf7"><td class="mono font-semibold">' + a.m + '</td><td class="mono">' + a.p + '</td>' +
+        '<td class="text-[12px]">' + RTw.esc(a.use) + '</td><td class="mono text-[12px]">' +
+        (a.p === '/admin/breaker' ? '[{resource,impl,state}]' : '{billingEvent,bidStatHourly,adFreq,processedByGroup[]}') + '</td>' +
+        '<td class="text-[12px]">' + RTw.esc(a.note || '代码中未发现') + '</td>' +
+        '<td class="text-[12px]">' + RTw.esc(COST[a.p] || '低') + ' ' + RTw.ev('§10.3') + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="text-[13px] font-bold mt-5 mb-2">全站 ' + need.length + ' 个建议新增接口（按最小成本排序，需求文档 §10.3）</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>路径</th><th>支撑页面</th><th>已有可复用代码</th></tr></thead><tbody>' +
+      need.map(a => '<tr><td class="mono text-[12px]">' + a.m + ' ' + a.p + '</td><td class="mono">' + a.page + '</td>' +
+        '<td class="text-[12px]">' + RTw.esc(COST[a.p] ? COST[a.p].split('：')[1] || COST[a.p] : (a.note || '—')) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="rt-alert warn mt-4"><span>◐</span><div>另有 <b>4 个 Mapper 方法是死代码</b>：' +
+      '<code class="mono">countActive / listTargetingValues / countTargetingValues / countHasAd·countAll</code> 全无调用方，' +
+      '注释所称「压测接口」的控制器不存在 ⇒ 大盘类页面的成本主要是「补一层 Controller」而非重写 SQL。' + RTw.ev('§11-11 · AdMapper.java:45-69') + '</div></div>',
+      { right: RTw.ev('§10.3 后端需补接口清单 · §7 接口清单【建议新增】9 条') });
+  }
+
+  /* ============================ 渲染 ============================ */
+  function render(state) {
+    document.getElementById('state-banner').innerHTML = RTw.stateBanner();
+    const pg = document.getElementById('pg');
+    if (state === 'loading') {
+      pg.innerHTML = RTw.card('配置 · 熔断 · 种子数据', RTw.tag('done'),
+        '<div class="rt-alert info mb-4"><span>◇</span><div>正在读 <code class="mono">GET /actuator/health</code> + 静态配置清单……骨架占位，不发请求。</div></div>' +
+        '<div class="rt-scroll-x"><table class="rt-tbl">' + RTw.skeleton(8, 4) + '</table></div>',
+        { right: RTw.ev('§6.2 P6 · application.yml:88-94') });
+      return;
+    }
+    if (state === 'empty') {
+      pg.innerHTML = configCard('empty') +
+        RTw.card('熔断 / 超时 / 种子数据', RTw.tag('partial'),
+          '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>数据块</th><th>接口</th><th>为什么是空</th></tr></thead><tbody>' +
+          M.APIS.filter(a => a.st === 'new').map(a => '<tr><td>' + RTw.esc(a.use) + '</td><td class="mono text-[12px]">' + a.m + ' ' + a.p + '</td>' +
+            '<td class="text-[12px]">' + RTw.esc(a.note || '代码中未发现该接口 ⇒ 无数据源') + '</td></tr>').join('') +
+          '</tbody></table></div>',
+          { right: RTw.ev('§7 接口清单【建议新增】9 条') });
+      return;
+    }
+    if (state === 'error') {
+      pg.innerHTML = RTw.card('配置 · 熔断 · 种子数据', RTw.tag('partial'),
+        '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>区块</th><th>数据</th><th>状态</th></tr></thead><tbody>' +
+        ['生效配置表', '熔断器状态', '超时预算链', '种子数据与中间件'].map(x => '<tr><td>' + x + '</td><td>' + RTw.errRow(2) + '</td></tr>').join('') +
+        '</tbody></table></div>',
+        { right: RTw.ev('§6.2 P6 · GlobalExceptionHandler:86-91') });
+      return;
+    }
+    if (state === 'new') {
+      pg.innerHTML = missingCard() + breakerCard(state) + obsCard() + drillCard(state);
+      return;
+    }
+    if (state === 'perm') {
+      pg.innerHTML = secCard('perm') +
+        RTw.card('其余区块', RTw.tag('muted', '模拟态'),
+          '<div class="rt-empty" style="padding:32px 20px"><div class="ic">🔒</div>' +
+          '<div class="text-[13.5px] font-semibold text-[#4a5378] mt-2">若产品决定加登录：SRE 角色才可见配置 / 熔断 / 故障演练</div>' +
+          '<div class="text-[12px] mt-1">当前后端<b>无任何鉴权</b> ⇒ 真实情况下这些区块对所有人可见（' + RTw.ev('§9.5') + '）</div></div>',
+          { right: RTw.ev('§9.5 · §11.2 Q7') });
+      return;
+    }
+    pg.innerHTML =
+      configCard(state) + breakerCard(state) + timeoutCard() + seedCard() +
+      fallbackCard() + drillCard(state) + obsCard() + secCard(state);
+  }
+
+  RTw.boot({
+    title: '配置 · 熔断 · 种子数据',
+    crumb: [{ label: '系统与韧性' }, { label: '配置 · 熔断 · 种子数据' }],
+    subtitle: 'P6 系统状态 + P11 韧性演练台 · 熔断状态需新增接口',
+    state: 'partial',
+    states: ['normal', 'loading', 'empty', 'error', 'partial', 'new', 'perm'],
+    src: 'docs/requirements-v1-dev.md §5.7 模块 G · §5.9 模块 I · §6.2 P6/P11 · §9.4 · §9.5 · §11',
+    onState: render
+  });
+})();
+</script>
+</body></html>

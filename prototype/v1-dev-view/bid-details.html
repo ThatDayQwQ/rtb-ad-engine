@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>竞价明细查询 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js" onerror="this.style.display='none'"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="static-alert" class="mb-5"></div>
+      <div id="page"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P9 竞价明细查询 · 数据源 bid_log（19 列，FR-F1）
+ * 接口 GET /admin/bid-log —— 需求文档 §7 第 17 行【建议新增】，后端不存在
+ * 本页只做「演示交互」：纯前端 filter，不含业务逻辑，不发网络请求。
+ * ======================================================================== */
+(function () {
+  'use strict';
+
+  /* ---- 列定义：与 MOCK.BID_LOG 的 19 个字段一一对应，不得增删 ----
+   * key   = 响应 JSON 实际 key（map-underscore-to-camel-case，application.yml:80）
+   * col   = bid_log DDL 列名（all-schema.sql:94-117）
+   */
+  const COLS = [
+    { key: 'requestId',     col: 'request_id',    cn: '请求 ID',      type: 'id' },
+    { key: 'bidAt',         col: 'bid_at',        cn: '竞价时间',     type: 'time' },
+    { key: 'slotCode',      col: 'slot_code',     cn: '广告位',       type: 'code' },
+    { key: 'region',        col: 'region',        cn: '地域',         type: 'code' },
+    { key: 'age',           col: 'age',           cn: '年龄',         type: 'int' },
+    { key: 'gender',        col: 'gender',        cn: '性别',         type: 'gender' },
+    { key: 'interests',     col: 'interests',     cn: '兴趣标签',     type: 'text' },
+    { key: 'candidateCnt',  col: 'candidate_cnt', cn: '候选数',       type: 'int', num: 1 },
+    { key: 'matchCnt',      col: 'match_cnt',     cn: '匹配数',       type: 'int', num: 1, m1: 1 },
+    { key: 'hasAd',         col: 'has_ad',        cn: '有广告',       type: 'bool' },
+    { key: 'adId',          col: 'ad_id',         cn: '胜出广告',     type: 'adid' },
+    { key: 'advertiserId',  col: 'advertiser_id', cn: '广告主',       type: 'int' },
+    { key: 'winBid',        col: 'win_bid',       cn: '胜出出价',     type: 'money4', num: 1 },
+    { key: 'payPrice',      col: 'pay_price',     cn: '实扣 payPrice', type: 'money4', num: 1 },
+    { key: 'costMs',        col: 'cost_ms',       cn: '总耗时 ms',    type: 'cost', num: 1 },
+    { key: 'candidateCost', col: 'candidate_cost', cn: '检索耗时',    type: 'ms', num: 1 },
+    { key: 'filterCost',    col: 'filter_cost',   cn: '过滤耗时',     type: 'pushdown', num: 1 },
+    { key: 'sortCost',      col: 'sort_cost',     cn: '排序耗时',     type: 'pushdown', num: 1 },
+    { key: 'billCost',      col: 'bill_cost',     cn: '计费耗时',     type: 'ms', num: 1 }
+  ];
+
+  /* ---- 演示筛选条件（严格取 FR-F7 的 7 个 query 参数，不自造字段） ----
+   * §6.2 P9 建议默认「近 1 小时」：锚点取 mock 最新一行的 bid_at（而非本机时钟）。 */
+  const pad = (n) => String(n).padStart(2, '0');
+  const anchor = () => MOCK.BID_LOG.map(r => r.bidAt).sort().pop();     // 数据最新行
+  const fmtLocal = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const F = { requestId: '', slotCode: '', region: '', from: '', to: '', pageNum: 1, pageSize: 20 };
+  F.from = fmtLocal(new Date(new Date(anchor().slice(0, 19).replace(/-/g, '/')).getTime() - 3600 * 1000));
+
+  const GENDER = {};
+  MOCK.ENUMS.genderMap.forEach(g => { GENDER[g.code] = g; });
+
+  const FALLBACK_AD_ID = 999999;   // 证据 BidService:440-448（FR-G12）；仅用于「兜底行」判定与文案
+
+  /* ---- 取数：MOCK.BID_LOG 是 bid_log 的唯一 mock 源 ---- */
+  function filtered() {
+    return MOCK.BID_LOG.filter(r => {
+      if (F.requestId && r.requestId.indexOf(F.requestId.trim()) < 0) return false;
+      if (F.slotCode && r.slotCode !== F.slotCode) return false;
+      if (F.region && r.region !== F.region) return false;
+      const t = r.bidAt.slice(0, 16);
+      if (F.from && t < F.from.replace('T', ' ')) return false;
+      if (F.to && t > F.to.replace('T', ' ')) return false;
+      return true;
+    });
+  }
+
+  const isFallback = (r) => (r.adId === FALLBACK_AD_ID || r.advertiserId === 0 || r.payPrice == null);
+
+  /* 非 normal 状态下一律按 0 行渲染，保证表格与统计卡口径一致 */
+  function showRows() {
+    if (RT.is('empty') || RT.is('loading') || RT.is('error') || RT.is('perm')) return [];
+    return filtered();
+  }
+
+  /* ---- 堆叠耗时条：candidate / bill / 其余；filter+sort 恒 0 不上图（FR-F9） ---- */
+  function stack(r, h) {
+    const total = Math.max(1, r.costMs);
+    const other = Math.max(0, r.costMs - r.candidateCost - r.billCost - r.filterCost - r.sortCost);
+    const seg = (v, color, label) => v > 0
+      ? '<span style="width:' + (v / total * 100).toFixed(2) + '%;background:' + color + '" title="' + label + ' ' + v + 'ms"></span>'
+      : '';
+    return '<div style="display:flex;height:' + (h || 8) + 'px;border-radius:999px;overflow:hidden;background:#e8ecf7">' +
+      seg(r.candidateCost, '#3f5cc4', 'candidate_cost') +
+      seg(r.billCost, '#0c7a63', 'bill_cost') +
+      seg(other, '#c3cbe0', '其余（入队/序列化）') +
+      '</div>';
+  }
+
+  function cell(r, c) {
+    const v = r[c.key];
+    switch (c.type) {
+      case 'id':
+        return '<code class="rt-ev" style="font-size:11.5px">' + RT.esc(v) + '</code>' +
+               '<div class="mt-1"><a class="text-[11px] underline" href="bid-simulator.html">→ P1 复现</a></div>';
+      case 'time':  return '<span class="mono text-[12px] whitespace-nowrap">' + RT.esc(v) + '</span>';
+      case 'code':  return '<span class="rt-chip">' + RT.esc(v) + '</span>';
+      case 'gender': {
+        const g = GENDER[v] || { label: '未知（其余值一律归此）' };
+        return RT.esc(v) + ' <span class="rt-chip">' + RT.esc(g.label.split('（')[0]) + '</span>';
+      }
+      case 'text':  return v ? '<span class="rt-chip">' + RT.esc(v) + '</span>' : '<span class="rt-na">空串</span>';
+      case 'bool':  return v === 1 ? RT.badge('done', '1 有广告') : RT.badge('err', '0 空广告');
+      case 'adid':
+        if (v === FALLBACK_AD_ID) return '<span class="mono">' + RT.esc(v) + '</span> <span class="rt-badge warn">兜底·不在 ad 表</span>';
+        return '<a class="mono underline" href="ads-detail.html?id=' + v + '">' + RT.esc(v) + '</a>';
+      case 'money4': return RT.money(v, 4);
+      case 'ms':    return '<span class="num">' + RT.esc(v) + '</span>';
+      case 'cost':
+        return '<div class="num font-semibold">' + RT.esc(v) + ' ms</div>' +
+               '<div class="mt-1" style="min-width:88px">' + stack(r, 7) + '</div>' +
+               (v > 1000 ? '<div class="text-[11px]" style="color:#b3261e">超链路 SLA 1000ms</div>' : '');
+      case 'pushdown':  // FR-F9：恒 0，绝不画成有意义的柱
+        return '<span class="rt-na">—（已下推 SQL）</span>';
+      default: return RT.esc(RT.null2(v, '—'));
+    }
+  }
+
+  /* ---- 状态机 ---- */
+  const ST = { kind: 'normal', filtered: true };
+
+  function tableBody() {
+    if (RT.is('loading')) return RT.skeleton(6, COLS.length);
+    if (RT.is('error'))   return RT.errRow(COLS.length);
+    if (RT.is('perm'))    return RT.emptyRow(COLS.length, '权限不足（模拟态）', '后端无鉴权，此为产品若补登录后的占位；真实接口当前匿名可读全部行');
+    const rows = showRows();
+    ST.filtered = !!(F.requestId || F.slotCode || F.region || F.from || F.to);
+    if (!rows.length) {
+      return RT.is('empty')
+        ? RT.emptyRow(COLS.length, '无数据',
+            'bid_log 表内 0 行（未施加任何筛选条件）⇒ code=0 · data.list=[] · total=0。明细为「可丢」数据，队满会丢弃（FR-F2），空表也可能是从未竞价。')
+        : RT.emptyRow(COLS.length, '筛选无结果',
+            '接口正常返回，但当前 ' + (ST.filtered ? '筛选' : '时间窗') + ' 条件命中 0 行 ⇒ 请放宽时间窗或清空条件（表无时间索引，窄窗是硬约束 FR-F10）。');
+    }
+    return rows.map(r =>
+      '<tr data-rid="' + RT.esc(r.requestId) + '"' + (isFallback(r) ? ' class="is-fb"' : ' class="is-win"') + '>' +
+      COLS.map(c => '<td' + (c.num ? ' class="n"' : '') + '>' + cell(r, c) + '</td>').join('') + '</tr>'
+    ).join('');
+  }
+
+  function totalOf() { return showRows().length; }
+
+  /* ---- 明细表卡片 ---- */
+  function tblCard() {
+    const rows = showRows();
+    const head = COLS.map(c =>
+      '<th>' + RT.esc(c.cn) + (c.m1 ? ' <span class="rt-badge partial" title="BidService:166 拷贝占位，非真实漏斗">M1 同值</span>' : '') +
+      '<div class="mono text-[10px] font-normal" style="color:#8a93b3">' + RT.esc(c.col) + '</div></th>'
+    ).join('');
+    const hint = RT.is('loading') ? '骨架屏：GET /admin/bid-log 请求中'
+      : RT.is('error') ? 'code=500 msg="服务内部错误"（细节只进日志，GlobalExceptionHandler:86-91）'
+      : RT.is('perm') ? '本态为模拟：后端无鉴权，真实接口匿名可读全量'
+      : '命中 ' + rows.length + ' / 共 ' + MOCK.BID_LOG.length + ' 行 mock · 点击任意行看 19 字段全量与对应 BidEvent 形态';
+    return RT.card(
+      '竞价明细表 · <span class="mono text-[13px]">bid_log</span>',
+      RT.badge('new', '19 列全量') + RT.ev('bid_log 19 列 · requirements §5.6 FR-F1'),
+      '<div class="rt-hint mb-3 flex items-center gap-2 flex-wrap">' +
+        '<span>' + RT.esc(hint) + '</span>' +
+        '<span class="flex-1"></span>' +
+        '<span class="rt-chip">深蓝条 candidate_cost</span><span class="rt-chip">青绿条 bill_cost</span>' +
+        '<span class="rt-chip">灰条 其余（入队/序列化）</span>' +
+        '<span class="rt-badge partial">filter_cost / sort_cost 恒 0 → 不上图（FR-F9）</span>' +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" id="rt-bidlog"><thead><tr>' + head + '</tr></thead>' +
+      '<tbody>' + tableBody() + '</tbody></table></div>' +
+      '<div class="flex items-center gap-3 flex-wrap mt-3 text-[12px] text-[#66709a]">' +
+        '<span>分页：<span class="mono">pageNum=' + F.pageNum + '</span> · <span class="mono">pageSize=' + F.pageSize + '</span></span>' +
+        '<span class="rt-chip">total=' + totalOf() + '</span>' +
+        '<span>pages=' + Math.max(1, Math.ceil(totalOf() / F.pageSize)) + '</span>' +
+        '<span class="rt-hint">深分页会全表扫（bid_log 仅 PK + uk_request，无时间索引、无分区）⇒ 生产必须强制窄时间窗 ' +
+        RT.ev('FR-F10 · all-schema.sql:115-116') + '</span>' +
+      '</div>',
+      { right: RT.badge('muted', '兜底行 = 浅绿底改灰，胜出行高亮') }
+    );
+  }
+
+  /* ---- 筛选表单卡片 ---- */
+  function opt(v, l, on) { return '<option value="' + RT.esc(v) + '"' + (on ? ' selected' : '') + '>' + RT.esc(l) + '</option>'; }
+  function formCard() {
+    const regions = Array.from(new Set(MOCK.SEED.REG.concat(MOCK.BID_LOG.map(r => r.region))));
+    const slots = Array.from(new Set(MOCK.BID_LOG.map(r => r.slotCode)));
+    const f = (label, name, ph) => '<div class="rt-field"><label>' + RT.esc(label) + '</label>' +
+      '<input class="rt-input mono" name="' + name + '" value="' + RT.esc(F[name]) + '" placeholder="' + RT.esc(ph) + '"></div>';
+    return RT.card(
+      '查询条件 · <span class="mono text-[13px]">GET /admin/bid-log</span>',
+      RT.badge('new', '入参来自 §7 第 17 行') + RT.ev('FR-F7 · requirements §7'),
+      '<form id="flt" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3 items-end">' +
+        f('requestId（模糊）', 'requestId', '7f3c…4301') +
+        '<div class="rt-field"><label>slotCode</label><select class="rt-select mono" name="slotCode">' +
+          opt('', '全部', !F.slotCode) + slots.map(s => opt(s, s, s === F.slotCode)).join('') + '</select></div>' +
+        '<div class="rt-field"><label>region</label><select class="rt-select mono" name="region">' +
+          opt('', '全部', !F.region) + regions.map(s => opt(s, s, s === F.region)).join('') + '</select></div>' +
+        '<div class="rt-field"><label>from（bid_at ≥）</label><input type="datetime-local" class="rt-input mono" name="from" value="' + RT.esc(F.from) + '"></div>' +
+        '<div class="rt-field"><label>to（bid_at ≤）</label><input type="datetime-local" class="rt-input mono" name="to" value="' + RT.esc(F.to) + '"></div>' +
+        '<div class="rt-field"><label>pageSize</label><select class="rt-select mono" name="pageSize">' +
+          [10, 20, 50, 100, 200].map(n => opt(String(n), String(n), n === F.pageSize)).join('') + '</select></div>' +
+        '<div class="flex gap-2">' +
+          '<button class="rt-btn primary" type="submit">查询</button>' +
+          '<button class="rt-btn" type="button" id="clr">清空</button></div>' +
+      '</form>' +
+      '<div class="flex items-center gap-2 flex-wrap mt-3">' +
+        '<span class="text-[12px] text-[#66709a]">快捷时间窗：</span>' +
+        '<button class="rt-btn sm" data-win="1h">近 1 小时</button>' +
+        '<button class="rt-btn sm" data-win="today">今日</button>' +
+        '<button class="rt-btn sm" data-win="all">不限</button>' +
+        '<span class="rt-hint">§6.2 建议默认「近 1 小时」。本原型锚定 <b>数据最新行</b> ' +
+        '<span class="mono">' + RT.esc(MOCK.BID_LOG[0].bidAt) + '</span> 计算，而非本机时钟（mock 数据非实时）。' +
+        RT.ev('§6.2 P9 · Q9') + '</span>' +
+      '</div>'
+    );
+  }
+
+  /* ---- M1 同值提示卡（FR-B11） ---- */
+  function m1Card() {
+    const hit = showRows();
+    const rows = hit.length ? hit : MOCK.BID_LOG;
+    const scope = hit.length ? '当前命中行' : 'mock 全量行（当前无命中，统计回落全量）';
+    const eq = rows.filter(r => r.candidateCnt === r.matchCnt).length;
+    return RT.card(
+      'candidateCnt 与 matchCnt 同值提示',
+      RT.tag('partial', 'M1 同值') + RT.ev('FR-B11 · BidService:166,456-457'),
+      '<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">' + RT.esc(scope) + '</div><div class="num text-[20px] font-bold">' + rows.length + '</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">candidateCnt == matchCnt</div><div class="num text-[20px] font-bold" style="color:#9a6400">' + eq + '</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">兜底行（adId=999999 / advertiserId=0）</div><div class="num text-[20px] font-bold" style="color:#9c2b8f">' + rows.filter(isFallback).length + '</div></div>' +
+        '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">超 SLA 1000ms</div><div class="num text-[20px] font-bold" style="color:#b3261e">' + rows.filter(r => r.costMs > 1000).length + '</div></div>' +
+      '</div>' +
+      '<div class="rt-alert warn"><span>◐</span><div>本表中 <b>candidate_cnt 与 match_cnt 恒相等</b>（当前命中 ' + eq + '/' + rows.length + ' 行全部相等）。' +
+      '原因：<code class="mono">List&lt;Ad&gt; matched = new ArrayList&lt;&gt;(candidates);</code>（BidService:166）是 M1 基线的<b>拷贝占位</b>，' +
+      '定向过滤与排序已在 SQL 内完成（<code class="mono">WHERE a.status=1 + ad_target JOIN ×3 + ORDER BY a.bid DESC</code>），' +
+      'Java 侧不再二次过滤 ⇒ <b>不得把它当成「过滤前 / 过滤后」的真实漏斗</b>，只能并列展示并标注 M1 同值。' +
+      RT.ev('§3 术语表「匹配（matched）」 · Q5') + '</div></div>'
+    );
+  }
+
+  /* ---- 耗时口径卡 ---- */
+  function costCard() {
+    const rows = showRows();
+    const NC = 8;
+    let body;
+    if (RT.is('loading')) body = RT.skeleton(4, NC);
+    else if (RT.is('error')) body = RT.errRow(NC);
+    else if (RT.is('perm')) body = RT.emptyRow(NC, '权限不足（模拟态）', '后端无鉴权，此耗时口径演示仅为占位');
+    else if (RT.is('empty')) body = RT.emptyRow(NC, '无数据', 'bid_log 内 0 行，未施加任何筛选条件');
+    else if (!rows.length) body = RT.emptyRow(NC, '筛选无结果', '当前筛选条件命中 0 行（接口仍返回 code=0）');
+    else body = rows.map(r => {
+      const other = Math.max(0, r.costMs - r.candidateCost - r.billCost - r.filterCost - r.sortCost);
+      return '<tr><td class="mono text-[12px]">' + RT.esc(r.requestId) + '</td>' +
+        '<td class="n num font-semibold">' + r.costMs + '</td>' +
+        '<td>' + stack(r, 13) + '</td>' +
+        '<td class="n num">' + r.candidateCost + '</td>' +
+        '<td class="n"><span class="rt-na">0（恒）</span></td>' +
+        '<td class="n"><span class="rt-na">0（恒）</span></td>' +
+        '<td class="n num">' + r.billCost + '</td>' +
+        '<td class="n num" style="color:#8a93b3">' + other + '</td></tr>';
+    }).join('');
+    return RT.card(
+      '四段耗时口径与堆叠构成',
+      RT.badge('partial', '两段恒 0') + RT.ev('bid_log.cost_ms / candidate_cost / filter_cost / sort_cost / bill_cost · FR-F9'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+        '<th>requestId</th><th class="n">cost_ms</th><th style="width:260px">堆叠构成（按占比）</th>' +
+        '<th class="n">candidate_cost</th><th class="n">filter_cost</th><th class="n">sort_cost</th><th class="n">bill_cost</th>' +
+        '<th class="n">未归类差额</th></tr></thead><tbody>' +
+        body +
+      '</tbody></table></div>' +
+      '<div class="grid md:grid-cols-2 gap-3 mt-3">' +
+        '<div class="rt-alert info"><span>ⓘ</span><div><b>filter_cost / sort_cost 为什么是「—（已下推 SQL）」</b>：' +
+        '<code class="mono">log.setFilterCost(0); log.setSortCost(0);</code> 是<b>硬编码写 0</b>，' +
+        '注释「定向过滤与出价排序在 M1 已下推进 SQL，不单独计时，瓶颈完全落在 candidate_cost」（BidService:325-326）。' +
+        '因此任何大盘上的「过滤耗时 / 排序耗时」曲线都是一条<b>假 0 线</b>，原型不得画成有意义的柱。' + RT.ev('FR-F9 · BidService:327-328') + '</div></div>' +
+        '<div class="rt-alert info"><span>ⓘ</span><div><b>bill_cost 的边界（M7 职责解耦）</b>：只含 Redis 扣减循环，' +
+        '<code class="mono">billCostMs = ms(bStart, now)</code> 在 MySQL 状态回写<b>之前</b>取值，故不含 <code class="mono">ad.status=3</code> 回写。' +
+        '<code class="mono">cost_ms</code> 是入链到 return 的墙钟，减去两段已知耗时后的差额即「未归类」（构造响应 / 入队 / Kafka send 提交）。' +
+        RT.ev('BidService:242 注释 · §5.4 FR-D7') + '</div></div>' +
+      '</div>'
+    );
+  }
+
+  /* ---- 缺口与风险卡 ---- */
+  function gapCard() {
+    const gaps = [
+      { t: '查询接口不存在', d: 'BidLogMapper 只有 insert / countHasAd / countAll，<b>没有任何分页查询方法</b> ⇒ 本页全部数据需要新增 GET /admin/bid-log。', ev: 'FR-F7 · BidLogMapper:32-37', tag: 'new' },
+      { t: '无读优化', d: 'bid_log 仅 PK(id) + UNIQUE uk_request(request_id)，无时间索引、无分区；M8 四轮调优在注释里是「计划中」，代码未做。', ev: 'FR-F10 · all-schema.sql:115-116', tag: 'partial' },
+      { t: '丢弃量不可见', d: 'droppedTotal()/flushedTotal() 是 public 但无 HTTP / 指标出口 ⇒ 前端无法判断「这张表少行了」。', ev: 'FR-F6 · BidDetailBuffer:112-119', tag: 'partial' },
+      { t: '填充率无出口', d: 'countHasAd()/countAll() 已写好 SQL 但无调用方 ⇒ 「有广告占比」卡片需接口（注释所称「压测接口」的控制器不存在）。', ev: 'FR-F8 · §11-11', tag: 'new' },
+      { t: 'age/gender NOT NULL 隐患', d: 'BidRequest 的 age/gender 无 @NotNull，只传 ageBucket 时 BidLog.age=null ⇒ <b>整批 batchUpdate 失败、整批丢弃</b>。', ev: 'Q11 · all-schema.sql:101-102', tag: 'partial' },
+      { t: '一行重复丢整批', d: '批量 INSERT 未用 INSERT IGNORE，某行 request_id 撞 uk_request ⇒ 整批回滚（flush 的 catch 丢弃整批）。', ev: 'FR-H3 · Q10 · BidDetailBuffer:63-67', tag: 'partial' }
+    ];
+    return RT.card('落库链路与查询缺口（评审必读）',
+      RT.badge('muted', '全部来自需求文档结论') + RT.ev('requirements §5.6 / §11'),
+      '<div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">' + gaps.map(g =>
+        '<div class="border border-[#d9deee] rounded-xl p-3.5" style="background:#fbfcff">' +
+        '<div class="flex items-center gap-2 mb-1.5">' + RT.tag(g.tag) + '<span class="font-bold text-[13.5px]">' + RT.esc(g.t) + '</span></div>' +
+        '<div class="rt-hint">' + g.d + '</div><div class="mt-2">' + RT.ev(g.ev) + '</div></div>').join('') +
+      '</div>');
+  }
+
+  /* ---- 契约卡 ---- */
+  function contractCard() {
+    const a = MOCK.APIS.find(x => x.p === '/admin/bid-log') || {};
+    const params = [
+      ['requestId', 'string', '否', 'CHAR(32) 幂等键；前端做包含匹配演示，后端建议精确等值走 uk_request'],
+      ['slotCode', 'string', '否', '自由文本，无广告位字典表（Q6：按 slot 筛选意义有限）'],
+      ['region', 'string', '否', '行政区划码 VARCHAR(16)'],
+      ['from / to', 'datetime', '否', '作用于 bid_at DATETIME(3)；<b>无时间索引 ⇒ 必须窄窗</b>'],
+      ['pageNum', 'int ≥1', '否', '默认 1（沿用全站 PageResult 口径）'],
+      ['pageSize', 'int 1-200', '否', '默认 20，上限 200（与 GET /admin/ad 一致，AdQuery:21-49）']
+    ];
+    const sample = {
+      code: 0, msg: 'ok',
+      data: { total: 41362, pageNum: 1, pageSize: 20, pages: 2069, list: [{ requestId: '…', bidAt: '2026-11-03 08:02:41.213', '…': '19 字段全量，见行弹窗' }] }
+    };
+    return RT.card('接口契约（建议新增，前端可先按此开发）',
+      RT.tag('new', a.use || '竞价明细分页查询') + RT.ev('§7 第 17 行 · 附录 B P9'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-2">请求参数（query）</div>' +
+        '<table class="rt-tbl"><thead><tr><th>参数</th><th>类型</th><th>必填</th><th>口径 / 注意</th></tr></thead><tbody>' +
+        params.map(p => '<tr><td class="mono">' + RT.esc(p[0]) + '</td><td class="mono text-[12px]">' + RT.esc(p[1]) + '</td>' +
+          '<td>' + RT.esc(p[2]) + '</td><td class="rt-hint">' + p[3] + '</td></tr>').join('') +
+        '</tbody></table></div>' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-2">响应外壳（全站统一 ApiResponse:9-27）</div>' +
+        RT.json(sample) +
+        '<div class="rt-hint mt-2">成功 <code class="mono">code=0 msg="ok"</code>；失败 <code class="mono">code=HTTP 状态码</code>；' +
+        '<code class="mono">wallMs</code> 仅 /bid 填充，本接口 <b>不会出现</b>该字段（@JsonInclude(NON_NULL)）。' +
+        RT.ev('§7 响应外壳') + '</div></div>' +
+      '</div>');
+  }
+
+  /* ---- 行详情弹窗 ---- */
+  function rowModal(rid) {
+    const r = MOCK.BID_LOG.find(x => x.requestId === rid);
+    if (!r) return;
+    const fb = isFallback(r);
+    // BidEvent 形态：bid_log 里没有 eventId / fallback / priceMode / ts 的同名口径，
+    // 这里只做「字段 → 事件字段」的可追溯推导，未提供的显式标注为不可得。
+    const priceMode = fb ? 2 : 1;   // BidService:459 正常=1；buildFallback:395 兜底=2；0 为 M1 历史值不产出
+    const ev = {
+      eventId: '—（bid_log 无此列，eventId 只存在于 Kafka 事件，Publish 时 UUID.randomUUID 去横线）',
+      requestId: r.requestId,
+      ts: '—（bid_at 是 DATETIME(3)，BidEvent.ts 是 epoch ms，格式化路径不同）',
+      region: r.region,
+      adId: r.adId,
+      advertiserId: r.advertiserId,
+      winBid: r.winBid,
+      payPrice: r.payPrice,
+      fallback: fb,
+      hasAd: r.hasAd === 1,
+      priceMode: priceMode
+    };
+    const kv = COLS.map(c =>
+      '<dt>' + RT.esc(c.cn) + ' <span class="mono text-[11px]" style="color:#8a93b3">' + RT.esc(c.col) + '</span></dt>' +
+      '<dd>' + (c.type === 'pushdown'
+        ? '<span class="rt-na">—（已下推 SQL，落库恒 0）</span> <span class="rt-badge partial">恒 0</span>'
+        : c.type === 'money4' ? RT.money(r[c.key], 4)
+        : c.type === 'bool' ? (r[c.key] === 1 ? '1（有广告）' : '0（空广告）')
+        : c.type === 'gender' ? RT.esc(r[c.key]) + ' → ' + RT.esc((GENDER[r[c.key]] || {}).label || '未知')
+        : c.type === 'text' ? (r[c.key] ? RT.esc(r[c.key]) : "''（空串）")
+        : RT.esc(RT.null2(r[c.key], '—'))) + '</dd>'
+    ).join('');
+    RT.modal(
+      '竞价明细行 · <span class="mono text-[13px]">' + RT.esc(r.requestId) + '</span>' +
+      (fb ? ' ' + RT.badge('new', '兜底事件') : ' ' + RT.badge('done', '正常计费')),
+      '<div class="text-[12px] font-bold text-[#3c456b] mb-2">bid_log 全 19 字段' + RT.ev('FR-F1 · BidDetailBuffer:63-67,205-214') + '</div>' +
+      '<dl class="rt-kv mb-4">' + kv + '</dl>' +
+      '<div class="text-[12px] font-bold text-[#3c456b] mb-2">同一请求对应的 Kafka BidEvent 形态' + RT.ev('BidEvent:23-57 · BidService:276-288') + '</div>' +
+      RT.json(ev) +
+      '<div class="rt-hint mt-2">推导说明：<code class="mono">priceMode</code> 由 <code class="mono">payPrice</code> 是否为 null 判定（正常=1，兜底=2，0 不产出）；' +
+      '<b>§11-6 冲突</b>：BidEvent:43 注释称「winBid 兜底时为 null」，实际兜底 winner 非空 ⇒ <code class="mono">winBid = 兜底广告 bid = ' +
+      RT.money(r.winBid, 4) + '</code>，对账须按实际值而非注释。' +
+      (fb ? ' 且 <code class="mono">adId=' + FALLBACK_AD_ID + '</code> 不在 ad 表 ⇒ 禁止跳详情页（FR-G12 / 附录 B 第 5 条）。' : '') +
+      '</div>',
+      '<a class="rt-btn" href="bid-simulator.html">→ 到 P1 复现该请求</a>' +
+      '<button class="rt-btn primary" onclick="RT.closeModal()">关闭</button>'
+    );
+  }
+
+  /* ---- 渲染 ---- */
+  function render() {
+    document.getElementById('state-banner').innerHTML = RT.stateBanner();
+    document.getElementById('page').innerHTML =
+      contractCard() + formCard() + tblCard() + m1Card() + costCard() + gapCard();
+    bind();
+  }
+
+  function bind() {
+    const form = document.getElementById('flt');
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      const d = new FormData(form);
+      ['requestId', 'slotCode', 'region', 'from', 'to'].forEach(k => { F[k] = String(d.get(k) || '').trim(); });
+      F.pageSize = Number(d.get('pageSize')) || 20;
+      F.pageNum = 1;
+      render();
+    };
+    document.getElementById('clr').onclick = () => {
+      Object.keys(F).forEach(k => { F[k] = (k === 'pageNum' ? 1 : k === 'pageSize' ? 20 : ''); });
+      ST.kind = 'normal'; RT.applyState('normal');
+    };
+    document.querySelectorAll('[data-win]').forEach(b => {
+      b.onclick = () => {
+        const a = anchor();
+        F.to = '';
+        if (b.dataset.win === '1h') {
+          F.from = fmtLocal(new Date(new Date(a.slice(0, 19).replace(/-/g, '/')).getTime() - 3600 * 1000));
+        } else if (b.dataset.win === 'today') {
+          F.from = a.slice(0, 10) + 'T00:00'; F.to = a.slice(0, 10) + 'T23:59';
+        } else { F.from = ''; F.to = ''; }
+        F.pageNum = 1;
+        render();
+      };
+    });
+    const tbody = document.querySelector('#rt-bidlog tbody');
+    if (tbody) tbody.querySelectorAll('tr[data-rid]').forEach(tr => {
+      tr.style.cursor = 'pointer';
+      tr.onclick = (e) => { if (e.target.tagName !== 'A') rowModal(tr.dataset.rid); };
+    });
+  }
+
+  /* 宽表：给最小宽度让 .rt-scroll-x 承担横向滚动，而不是把文字挤成一竖条 */
+  const st = document.createElement('style');
+  st.textContent =
+    '#rt-bidlog{min-width:2150px;table-layout:auto}' +
+    '#rt-bidlog td,#rt-bidlog th{white-space:nowrap}' +
+    '#rt-bidlog td.wrap{white-space:normal;min-width:120px}' +
+    '#rt-bidlog tr.is-fb{background:#f4f5f8;color:#7b85a8}#rt-bidlog tr.is-fb:hover{background:#eef0f5}';
+  document.head.appendChild(st);
+
+  RT.boot({
+    title: '竞价明细查询',
+    crumb: [{ label: '数据与对账', href: 'billing.html' }, { label: '竞价明细 · 查询' }],
+    subtitle: 'P9 · 按 requestId / slotCode / region / 时间窗检索 bid_log（19 列全量）',
+    state: 'new',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'new'],
+    src: 'docs/requirements-v1-dev.md §6.2 P9 · §5.6 模块 F · 附录 B P9',
+    onState: function (k) { ST.kind = k; render(); }
+  });
+
+  document.getElementById('static-alert').innerHTML =
+    '<div class="rt-alert err"><span>⚠️</span><div><b>需新增接口</b>：本页数据源 ' + RT.api('GET', '/admin/bid-log') +
+    ' 在需求文档 §7 中标为【建议新增】，后端 <b>BidLogMapper 只有 insert / countHasAd / countAll，没有任何分页查询方法</b>。' +
+    '以下为<b>演示用 mock 数据</b>，页面不发起任何网络请求；上线前必须等接口交付（实现复杂度：中 —— 需补时间索引或强制窄时间窗）。' +
+    ' ' + RT.ev('FR-F7 · requirements §7 第 17 行 · §10.3-5') + '</div></div>';
+})();
+</script>
+</body></html>

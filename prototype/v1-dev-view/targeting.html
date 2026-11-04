@@ -1,0 +1,560 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>定向条件配置 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="pg"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P3-定向 · 定向条件配置（需求文档 §5.1 FR-A6 / §5.2 FR-B9·B13·B14 /
+ *          §6.2 P3 定向编辑器 / 附录 C 实测结论）
+ * 数据源：MOCK.ENUMS.dimType / ageBuckets / genderMap / MOCK.SEED / MOCK.AD_DETAIL
+ * 纯前端演示，不发起任何网络请求。
+ * ======================================================================== */
+(function () {
+  'use strict';
+  const M = window.MOCK, E = M.ENUMS, SEED = M.SEED, RTw = window.RT;
+  /* 长度上限取 mock 单点定义（= ad_target.dim_value VARCHAR(64) 与 TargetItem @Size(max=64) 同口径），
+     避免与 ads-detail 各写一个 64 造成两页不一致 */
+  const MAXLEN = E.dimValueMaxLen;
+  const DICT_API = RTw.api('GET', '/admin/targeting/values');
+
+  /* ---------------- 编辑态数据（初值 = GET /admin/ad/85 的 targets） -------- */
+  let rows = M.AD_DETAIL.targets.map(t => ({ dimType: t.dimType, dimValue: t.dimValue }));
+  let targetsMode = 'replace';          // null(不动) / clear([]) / replace(非空)
+  let lastValidate = null;              // 提交后的校验结果
+
+  const dimOf = (v) => E.dimType.filter(d => d.v === v)[0] || null;
+  const uniq = (a) => Array.from(new Set(a));
+
+  /* ---------------- seed 实测字典（全部由 MOCK.SEED 计算，不硬编码） -------- */
+  const seedAge = uniq(SEED.rows.map(r => r.ageBucket));
+  const seedInterest = uniq(SEED.rows.map(r => r.interest));
+  const seedGender = uniq(SEED.rows.map(r => r.gender));
+  const ageInter = E.ageBuckets.filter(a => seedAge.indexOf(a) >= 0);
+  const unknownHits = SEED.rows.filter(r => r.gender === 'unknown').length;
+
+  function dictValues(dimType) {
+    if (dimType === 1) return SEED.REG;
+    if (dimType === 2) return E.ageBuckets.slice();
+    if (dimType === 3) return E.genderMap.map(g => g.dim);
+    if (dimType === 4) return seedInterest;
+    return [];                       // 5/6：代码侧既无字典也无检索字段
+  }
+
+  /* ---------------- FR-A6 校验（逐条对齐需求文档） ---------------- */
+  function validate(r) {
+    const errs = [];
+    if (!(r.dimType >= 1 && r.dimType <= 6)) errs.push('dimType 应在 1~6 之间');
+    const v = r.dimValue == null ? '' : String(r.dimValue);
+    if (v.trim() === '') errs.push('dimValue 不能为空');
+    else if (v.length > MAXLEN) errs.push('dimValue 长度不能超过 ' + MAXLEN);
+    return errs;
+  }
+  const allErrs = () => rows.map((r, i) => ({ i, errs: validate(r) })).filter(x => x.errs.length);
+
+  /* ---------------- 检索可达性实时判定（RTB 特色） ---------------- */
+  function reach(r) {
+    const d = dimOf(r.dimType);
+    if (!d) return { k: 'off', t: '未知维度', s: 'dimType 越界，写入即 400（FR-A6）' };
+    if (!d.hit) {
+      if (r.dimType === 4) return { k: 'off', t: '写了也不生效', s: '仅落库，findCandidates 无 dim_type=4 的 JOIN（FR-B13）' };
+      return { k: 'off', t: '写了也不生效', s: '可写入，但请求 DTO 无 os/device 字段、检索不 JOIN（FR-B14）' };
+    }
+    const v = String(r.dimValue || '');
+    if (r.dimType === 2) {
+      const inCode = E.ageBuckets.indexOf(v) >= 0;
+      const inSeed = seedAge.indexOf(v) >= 0;
+      if (inCode && inSeed) return { k: 'on', t: '会被检索命中', s: d.note };
+      if (inCode && !inSeed) return { k: 'off', t: '生效·seed 库里无此桶', s: '代码会产出该桶，但 seed-demo 未灌这个 dim_value ⇒ 恒空候选（§11-2）' };
+      if (!inCode && inSeed) return { k: 'off', t: '永不产出', s: '该值是 seed 造的，TargetingMapper 的 7 桶不会产出它 ⇒ 无论传 age 还是 ageBucket 都空候选（§11-2）' };
+      if (v) return { k: 'off', t: '两侧口径都不认', s: '既不在代码 7 桶、也不在 seed 取值 ⇒ 空候选' };
+      return { k: 'off', t: '待填值', s: '空值将触发 400（FR-A6）' };
+    }
+    if (r.dimType === 3 && v === 'unknown')
+      return { k: 'off', t: '生效·命中 ' + unknownHits + ' 条', s: 'gender=0 译成 unknown，seed 中不存在该 dim_value（§11-2）' };
+    if (r.dimType === 1 && SEED.REG.indexOf(v) < 0 && v)
+      return { k: 'off', t: '生效·seed 无此码', s: 'seed 仅 5 个地域码；4748 个区县码属 gen_ad_data 数据集（§8.2）' };
+    if (!v) return { k: 'off', t: '待填值', s: '空值将触发 400（FR-A6）' };
+    return { k: 'on', t: '会被检索命中', s: d.note };
+  }
+
+  /* ============================ 区块 1：上下文 ============================ */
+  function ctxCard() {
+    const ad = M.AD_DETAIL.ad;
+    const kv = [
+      ['归属广告 adId', '<span class="mono font-bold">#' + ad.id + '</span> · ' + RTw.esc(ad.title) + ' ' + RTw.badge(ad.status === 3 ? 'warn' : 'muted', 'status=' + ad.status + ' ' + (M.ENUMS.adStatus.filter(s => s.v === ad.status)[0] || {}).label)],
+      ['advertiserId', '<span class="mono">' + ad.advertiserId + '</span> ' + RTw.badge('muted', '编辑态禁用：更新时被忽略，归属不可变（FR-A10）')],
+      ['bid / dailyBudget', '<span class="mono">' + ad.bid.toFixed(4) + '</span> 元 / <span class="mono">' + ad.dailyBudget.toFixed(2) + '</span> 元 ' + RTw.badge('partial', 'PUT 为全量必填，须先 GET 回填（FR-A11）')],
+      ['categoryCode', '<span class="rt-chip">' + RTw.esc(ad.categoryCode) + '</span> ' + RTw.badge('info', '参与检索过滤：AND a.category_code = ?（AdMapper.xml:43-45）')],
+      ['本次提交 targets', targetsMode === 'replace'
+        ? RTw.badge('done', '非空 ⇒ 全删重插') + ' <span class="rt-hint">' + rows.length + ' 条</span>'
+        : targetsMode === 'clear'
+          ? RTw.badge('err', '[] ⇒ 清空定向') + ' <span class="rt-hint">清空后该广告永远检索不到</span>'
+          : RTw.badge('muted', 'null ⇒ 不动定向')]
+    ];
+    return RTw.card('编辑态上下文（' + RTw.esc('GET /admin/ad/' + ad.id) + ' 回填）', RTw.tag('done'),
+      '<dl class="rt-kv">' + kv.map(x => '<dt>' + x[0] + '</dt><dd>' + x[1] + '</dd>').join('') + '</dl>' +
+      '<div class="rt-alert info mt-4"><span>◎</span><div>本页面是 <b>P3 定向编辑器</b>的独立视图。核心事实：' +
+      '<code class="mono">findCandidates</code> 靠 <code class="mono">JOIN ad_target</code> 三维度求交，' +
+      '<b>一条没有定向条件的广告永远检索不到</b>（死广告），故 <code class="mono">ad</code> 与 <code class="mono">ad_target</code> 必须同事务写入。' +
+      ' ' + RTw.ev('§5.1 模块 A 目标 · AdAdminService:48-49') + '</div></div>',
+      { right: RTw.ev('§6.2 P3 定向编辑器') });
+  }
+
+  /* ============================ 区块 2：维度矩阵 ============================ */
+  const REQ_FIELD = { 1: 'region（必填）', 2: 'age 或 ageBucket', 3: 'gender 1/2/0', 4: 'interests（仅透传落库）', 5: '— 无字段', 6: '— 无字段' };
+  function matrixCard() {
+    const body = '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr>' +
+      '<th>dim_type</th><th>维度</th><th>检索是否命中</th><th>请求侧字段</th><th>dim_value 字典来源</th><th>说明（需求文档口径）</th><th>证据</th>' +
+      '</tr></thead><tbody>' +
+      E.dimType.map(d => {
+        const dict = d.v === 1 ? '行政区划码：seed 5 个 / 造数 4748 个 ⇒ ' + DICT_API + ' ' + RTw.tag('new', '需新增接口')
+          : d.v === 2 ? '代码固定 7 桶（无需接口）'
+            : d.v === 3 ? '代码固定 male/female/unknown（无需接口）'
+              : d.v === 4 ? '兴趣标签中文：seed 5 个 / 造数 20 个 ⇒ ' + DICT_API + ' ' + RTw.tag('new', '需新增接口')
+                : '代码侧无字典（既无写入校验枚举也无请求字段）';
+        return '<tr' + (d.hit ? '' : ' style="background:#fffbf3"') + '>' +
+          '<td><span class="mono font-bold">' + d.v + '</span></td>' +
+          '<td class="font-semibold">' + d.label + '</td>' +
+          '<td><span class="rt-chip ' + (d.hit ? 'on' : 'off') + '">' + (d.hit ? '会被检索命中' : '写了也不生效') + '</span></td>' +
+          '<td class="mono text-[12px]">' + REQ_FIELD[d.v] + '</td>' +
+          '<td class="text-[12px]">' + dict + '</td>' +
+          '<td class="text-[12px] text-[#4a5378]">' + RTw.esc(d.note) + '</td>' +
+          '<td>' + RTw.ev(d.v === 4 ? 'FR-B13 · AdMapper.xml:33-41（无 t4）' : d.v >= 5 ? 'FR-B14 · BidRequest（无对应字段）' : 'FR-B9 · AdMapper.xml:29-47') + '</td>' +
+          '</tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      '<div class="rt-flow-node" style="border-left-color:#0c7a63"><div class="t">dim_type 1 / 2 / 3</div><div class="d">各一次 <code class="mono">JOIN ad_target</code>（t1/t2/t3），叠加 <code class="mono">a.status = 1</code> 与可选 <code class="mono">category_code</code>，命中索引用 <code class="mono">idx_dim_lookup</code>。</div></div>' +
+      '<div class="rt-flow-node" style="border-left-color:#9a6400"><div class="t">dim_type 4 兴趣</div><div class="d">请求可带 <code class="mono">interests</code>、库里可存定向，但 <b>SQL 里没有第四个 JOIN</b> ⇒ 传与不传对候选集毫无影响（写入生效、检索不生效）。</div></div>' +
+      '<div class="rt-flow-node" style="border-left-color:#9a6400"><div class="t">dim_type 5/6 系统·设备</div><div class="d">DDL 注释与 <code class="mono">TargetItem</code> 允许 1~6，但 <code class="mono">BidRequest</code> 无 os/device 字段 ⇒ <b>写了永不被用</b>。</div></div>' +
+      '</div>' +
+      '<div class="rt-alert warn mt-4"><span>?</span><div><b>待产品拍板（Q4）</b>：兴趣/系统/设备三个维度是「UI 隐藏以示诚实」还是「补检索 JOIN」？后者会改动 M1 基线口径。' +
+      ' ' + RTw.ev('§11.2 Q4') + '</div></div>';
+    return RTw.card('六个定向维度：谁会真正影响检索', RTw.tag('partial', '部分实现'), body,
+      { right: RTw.ev('§8.2 dim_type · all-schema.sql:81 · TargetItem:15-18') });
+  }
+
+  /* ============================ 区块 3：编辑器 ============================ */
+  function valControl(r, i) {
+    const list = dictValues(r.dimType);
+    if (r.dimType === 2) {
+      return '<select class="rt-select" data-f="v2" data-i="' + i + '">' +
+        '<option value="">— 选择年龄段 —</option>' +
+        list.map(a => '<option value="' + a + '"' + (r.dimValue === a ? ' selected' : '') + '>' + a +
+          (seedAge.indexOf(a) >= 0 ? '' : '（代码可产出 · seed 无此值）') + '</option>').join('') + '</select>' +
+        '<div class="rt-hint mt-1">代码固定 7 桶（<code class="mono">TargetingMapper:21-22</code>）；seed-demo 实际只有 ' +
+        seedAge.map(x => '<code class="mono">' + x + '</code>').join(' ') + '。两者交集 = <b>' + ageInter.join(' / ') + '</b> ⇒ 下拉里其余 5 项<b>写进去就是空候选</b>；' +
+        '而 seed 独有的 <code class="mono">31-40</code> / <code class="mono">41-50</code> 代码永不产出，故不出现在本下拉中（§11-2）。</div>';
+    }
+    if (r.dimType === 3) {
+      return '<select class="rt-select" data-f="v3" data-i="' + i + '">' +
+        '<option value="">— 选择性别 —</option>' +
+        list.map(g => {
+          const gm = E.genderMap.filter(x => x.dim === g)[0] || {};
+          return '<option value="' + g + '"' + (r.dimValue === g ? ' selected' : '') + '>' + g + '（code=' + gm.code + ' · ' + gm.label + '）</option>';
+        }).join('') + '</select>' +
+        '<div class="rt-hint mt-1">seed 只灌了 <code class="mono">male/female</code> ⇒ <code class="mono">unknown</code> 命中 <b>' + unknownHits + '</b> 条；表单<b>不要默认 0</b>（§11-2）。</div>';
+    }
+    const needApi = r.dimType === 1 || r.dimType === 4;
+    const dl = 'dl-' + i;
+    return '<input class="rt-input" data-f="v1" data-i="' + i + '" value="' + RTw.esc(r.dimValue) + '" list="' + dl + '"' +
+      (needApi ? ' placeholder="输入后需从后端字典检索"' : ' placeholder="自由文本（' + MAXLEN + ' 字符内）"') + '>' +
+      '<datalist id="' + dl + '">' + list.map(v => '<option value="' + RTw.esc(v) + '"></option>').join('') + '</datalist>' +
+      (needApi
+        ? '<div class="mt-1.5 flex items-center gap-2 flex-wrap">' + RTw.tag('new', '⚠️ 需新增接口') +
+          '<span class="rt-hint">' + DICT_API + ' · 候选值无法硬编码（' +
+          (r.dimType === 1 ? '4748 个区县码' : '造数 20 个兴趣标签') + '）。现实现 <code class="mono">AdMapper.listTargetingValues:58</code> 已写好 SQL 但<b>无调用方</b> ⇒ 下列 datalist 仅是 seed 的 ' + list.length + ' 个取值。</span></div>'
+        : '<div class="text-[11px] text-[#8a93b3] mt-1" data-len>' + String(r.dimValue || '').length + ' / ' + MAXLEN + '</div>');
+  }
+
+  function editorRow(r, i) {
+    const errs = validate(r);
+    const rc = reach(r);
+    return '<tr data-row="' + i + '"' + (errs.length ? ' style="background:#fffafa"' : '') + '>' +
+      '<td class="text-[11px] mono">' + (i + 1) + '</td>' +
+      '<td style="min-width:126px"><select class="rt-select" data-f="t" data-i="' + i + '">' +
+      E.dimType.map(d => '<option value="' + d.v + '"' + (r.dimType === d.v ? ' selected' : '') + '>' + d.v + ' · ' + d.label + '</option>').join('') +
+      '</select></td>' +
+      '<td data-cell="v" style="min-width:250px">' + valControl(r, i) + '</td>' +
+      '<td data-cell="s" style="min-width:170px"><span class="rt-chip ' + rc.k + '">' + rc.t + '</span>' +
+      '<div class="text-[11px] text-[#66709a] mt-1" style="line-height:1.55">' + rc.s + '</div></td>' +
+      '<td data-cell="e" style="min-width:150px">' + (errs.length
+        ? '<div class="text-[11.5px]" style="color:#b3261e">' + errs.map(x => '<div>· ' + RTw.esc(x) + '</div>').join('') + '</div>'
+        : '<div class="text-[11.5px]" style="color:#0c7a63">✓ 通过 FR-A6 校验</div>') + '</td>' +
+      '<td><button class="rt-btn sm danger" data-act="del" data-i="' + i + '">删除</button></td>' +
+      '</tr>';
+  }
+
+  function editorBody(state) {
+    if (state === 'loading') return RTw.skeleton(4, 6);
+    if (state === 'error') return RTw.errRow(6);
+    const list = state === 'empty' ? [] : rows;
+    if (!list.length) return RTw.emptyRow(6, '该广告当前 0 条定向条件',
+      'targets = [] ⇒ 三维度 JOIN 全部落空 ⇒ findCandidates 恒返回空集 ⇒ 每次请求都走兜底');
+    return list.map((r, i) => editorRow(r, i)).join('');
+  }
+
+  function validateRulesTable() {
+    const rules = [
+      ['dimType', '值域 ∈ [1,6]', '越界 ⇒ HTTP 400、code=400', 'TargetItem:15-18', 'done'],
+      ['dimValue', '非空（NotBlank）', '空/纯空白 ⇒ HTTP 400', 'TargetItem:20', 'done'],
+      ['dimValue', '长度 ≤ ' + MAXLEN + ' 字符（与 <code class="mono">VARCHAR(64)</code> 一致）', '超长 ⇒ HTTP 400', 'TargetItem:21-23 · all-schema.sql:82', 'done'],
+      ['targets[]', '新建 ≥ 1 条', 'null 或 [] ⇒ 400「新建广告必须至少带 1 条定向条件」', 'AdAdminService:53-55（FR-A2）', 'done']
+    ];
+    return '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>字段</th><th>规则</th><th>违反后果</th><th>证据</th></tr></thead><tbody>' +
+      rules.map(r => '<tr><td class="mono font-semibold">' + r[0] + '</td><td>' + r[1] + '</td><td class="text-[12px]">' + r[2] + '</td><td>' + RTw.ev(r[3]) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="rt-hint mt-3">msg 形态 = <code class="mono">&lt;field&gt; &lt;约束文案&gt;</code>，多条以分号拼接（' +
+      RTw.ev('ERRORS · GlobalExceptionHandler:50-57') + '）。本页按该模板<b>示意</b>校验文案，精确 message 以 <code class="mono">TargetItem</code> 注解为准。</div>';
+  }
+
+  function editorCard(state) {
+    if (state === 'perm') return RTw.card('定向编辑器', RTw.tag('new', '模拟态'),
+      '<div class="rt-empty" style="padding:34px 20px"><div class="ic">🔒</div>' +
+      '<div class="text-[13.5px] font-semibold text-[#4a5378] mt-2">假定「广告主只能编辑自己的广告」的权限形态</div>' +
+      '<div class="text-[12px] mt-1">后端<code class="mono">advertiserId</code> 只是筛选条件、无拦截器 ⇒ 真实不存在 401/403 分支（' + RTw.ev('§9.5') + '）</div></div>',
+      { right: RTw.ev('§9.5 安全与权限') });
+
+    const alert = lastValidate && lastValidate.length
+      ? '<div class="rt-alert err mb-4"><span>⚠</span><div><b>HTTP 400 · code=400</b> <code class="mono">' +
+        RTw.esc(lastValidate.map(x => 'targets[' + x.i + '] ' + x.errs.join('; ')).join('; ')) +
+        '</code><div class="text-[12px] mt-1">后端 msg 含字段名 ⇒ 可直接回填表单错误位（' + RTw.ev('§6.2 P1/P3 错误态 · GlobalExceptionHandler:50-57') + '）</div></div></div>'
+      : '';
+    const clearWarn = targetsMode === 'clear'
+      ? '<div class="rt-alert err mb-4"><span>⚠</span><div>已选择 <code class="mono">targets: []</code>（清空）。' +
+      '<b>清空后该广告永远检索不到</b>：三维度 JOIN 无一行可交 ⇒ 提交前必须二次确认（FR-A10 · AdAdminService:93-102）。</div></div>' : '';
+
+    const body = alert + clearWarn +
+      '<div class="flex items-center gap-2 flex-wrap mb-3">' +
+      '<button class="rt-btn sm primary" data-act="add">＋ 新增定向行</button>' +
+      '<span class="rt-hint">dimType 切换后 dimValue 控件同步切换为对应字典</span>' +
+      '<span class="flex-1"></span>' +
+      '<span class="rt-hint" data-counter>当前 <b>' + rows.length + '</b> 条 · 其中会被检索命中 <b>' +
+      rows.filter(r => validate(r).length === 0 && reach(r).k === 'on').length + '</b> 条</span>' +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" id="ed-tbl"><thead><tr>' +
+      '<th style="width:34px">#</th><th>dimType（6 项固定）</th><th>dimValue</th><th>检索生效性</th><th>FR-A6 校验</th><th style="width:74px">操作</th>' +
+      '</tr></thead><tbody>' + editorBody(state) + '</tbody></table></div>' +
+      '<div class="flex items-center gap-2 flex-wrap mt-4">' +
+      '<button class="rt-btn primary" data-act="submit">提交定向</button>' +
+      '<button class="rt-btn" data-act="reset">重置为 GET 回填值</button>' +
+      '<button class="rt-btn danger" data-act="clear">清空 targets（[]）</button>' +
+      '<span class="flex-1"></span>' + DICT_API + RTw.tag('new', '字典接口需新增') +
+      '</div>' +
+      '<div id="ed-note"></div>' +
+      '<div class="mt-5 pt-4" style="border-top:1px dashed var(--line)">' +
+      '<div class="text-[13px] font-bold mb-2">校验规则（逐条对齐 FR-A6）</div>' + validateRulesTable() +
+      '<div class="grid lg:grid-cols-3 gap-3 mt-4">' +
+      triCard('null', '不动定向', 'PUT 不带 targets 键 ⇒ 服务端跳过定向分支，原条件保持', 'muted') +
+      triCard('[]', '清空定向', '需二次确认「清空后该广告永远检索不到」', 'err') +
+      triCard('非空', '全删重插', '先 DELETE ad_target WHERE ad_id=? 再单条多值 INSERT 批量写', 'done') +
+      '</div></div>';
+    return RTw.card('定向条件编辑器（targets[]）', RTw.tag('partial', '部分实现'), body,
+      { right: RTw.ev('FR-A6 · TargetItem:15-23 · FR-A10 三态 · AdMapper.xml:163-176') });
+  }
+  function triCard(k, t, d, tone) {
+    return '<div class="rt-flow-node" style="border-left-color:' + (tone === 'done' ? '#0c7a63' : tone === 'err' ? '#b3261e' : '#8a93b3') + '">' +
+      '<div class="t"><code class="mono">' + k + '</code> · ' + t + '</div><div class="d">' + d + '</div></div>';
+  }
+
+  /* ============================ 区块 4：可达性体检 ============================ */
+  const CS = SEED.cheatSheet;
+  const ST = {
+    total: CS.length,
+    unreach: CS.filter(c => !c.reachable).length,
+    degenerate: CS.filter(c => c.degenerate).length,
+    catOne: CS.filter(c => c.category.split(',').length === 1).length,
+    cntFive: CS.filter(c => c.cnt === 5).length,
+    comboTotal: CS.length * SEED.CAT.length,
+    comboZero: CS.length * SEED.CAT.length - CS.length
+  };
+  const zeroPct = (ST.comboZero / ST.comboTotal * 100).toFixed(1);
+  const pct = (a, b) => Math.round(a / b * 1000) / 10;
+
+  function healthCard() {
+    const kpi = (v, l, sub, tone) => '<div class="rt-flow-node" style="border-left-color:' +
+      (tone === 'err' ? '#b3261e' : '#9a6400') + '"><div class="t num text-[18px]">' + v + '</div>' +
+      '<div class="d"><b>' + l + '</b><br>' + sub + '</div></div>';
+    const bars = [
+      ['年龄段口径不可达的三元组', ST.unreach, ST.total, 'seed 灌 31-40 / 41-50，代码 7 桶永不产出这两个值'],
+      ['二价退化（组内 bid 唯一）的三元组', ST.degenerate, ST.total, 'payPrice = min(bid, bid+0.01) = bid ⇒ 「二价省了多少」恒为 0.0000'],
+      ['组内 category 唯一的三元组', ST.catOne, ST.total, 'n 以 40 递增，40 % 8 = 0 ⇒ 类目在组内恒定'],
+      ['候选数恰为 5 的三元组', ST.cntFive, ST.total, 'candidateCnt = matchCnt = 5 ⇒ topCandidates 只有 5 条（不是 10）']
+    ].map(b => '<div class="mb-3"><div class="flex items-center justify-between text-[12px] mb-1">' +
+      '<span class="font-semibold">' + b[0] + '</span><span class="mono">' + b[1] + ' / ' + b[2] + '（' + pct(b[1], b[2]) + '%）</span></div>' +
+      '<div class="rt-lat"><i style="width:' + pct(b[1], b[2]) + '%"></i></div>' +
+      '<div class="rt-hint mt-1">' + b[3] + '</div></div>').join('');
+
+    const ageChips = '<div class="grid lg:grid-cols-2 gap-4">' +
+      '<div><div class="text-[12px] font-bold mb-1.5">代码侧 7 桶（TargetingMapper:21-22）</div><div class="flex gap-1.5 flex-wrap">' +
+      E.ageBuckets.map(a => '<span class="rt-chip ' + (seedAge.indexOf(a) >= 0 ? 'on' : 'off') + '">' + a + (seedAge.indexOf(a) >= 0 ? '' : ' ✕seed无') + '</span>').join('') +
+      '</div><div class="rt-hint mt-2">绿色 = 与 seed 交集（可检索）；黄色 = 代码会产出但 seed 库里没有 ⇒ 写入即空候选。</div></div>' +
+      '<div><div class="text-[12px] font-bold mb-1.5">seed 侧 4 桶（seed-demo.sql:83）</div><div class="flex gap-1.5 flex-wrap">' +
+      seedAge.map(a => '<span class="rt-chip ' + (E.ageBuckets.indexOf(a) >= 0 ? 'on' : 'off') + '">' + a + (E.ageBuckets.indexOf(a) >= 0 ? '' : ' ✕代码不产出') + '</span>').join('') +
+      '</div><div class="rt-hint mt-2">有效交集只有 <b>' + ageInter.join(' / ') + '</b> 两桶 ⇒ <code class="mono">age ≥ 31</code> 的请求恒空候选（§11-2）。</div></div></div>';
+
+    const tbl = '<div class="rt-scroll-x" style="max-height:340px;overflow:auto"><table class="rt-tbl"><thead><tr>' +
+      ['region', 'ageBucket', 'gender', '候选数', '唯一可用 categoryCode', '组内 bid', '组内 daily_budget', '可达性'].map(h => '<th>' + h + '</th>').join('') +
+      '</tr></thead><tbody>' +
+      CS.map(c => '<tr' + (c.reachable ? '' : ' style="background:#fffaf5"') + '>' +
+        '<td class="mono">' + c.region + '</td>' +
+        '<td><span class="mono">' + c.ageBucket + '</span></td>' +
+        '<td class="mono">' + c.genderCode + ' → ' + c.gender + '</td>' +
+        '<td class="n">' + c.cnt + '</td>' +
+        '<td><span class="rt-chip">' + RTw.esc(c.category) + '</span></td>' +
+        '<td class="n mono">' + c.bid.toFixed(4) + '</td>' +
+        '<td class="n mono">' + c.dailyBudget.toFixed(2) + '</td>' +
+        '<td><span class="rt-chip ' + (c.reachable ? 'on' : 'off') + '">' + (c.reachable ? '可达' : '不可达 · 代码不产出该桶') + '</span></td>' +
+        '</tr>').join('') + '</tbody></table></div>';
+
+    const findings = [
+      ['31-40 / 41-50 两桶代码永不产出', '实测 ' + ST.total + ' 个三元组中 <b>' + ST.unreach + ' 个</b>（' + pct(ST.unreach, ST.total) + '%）不可达：seed 的桶名与 <code class="mono">TargetingMapper</code> 的 7 桶不同名，无论传 <code class="mono">age</code> 数字还是 <code class="mono">ageBucket</code> 都是空候选。', 'err'],
+      ['gender=0 → unknown 命中 0 条', 'seed 只灌 <code class="mono">male / female</code>（seed-demo.sql:91），代码把 0 与其他值一律译成 <code class="mono">unknown</code> ⇒ 实测命中 <b>' + unknownHits + '</b> 条。<b>表单不得默认 0</b>。', 'err'],
+      ['同一三元组内 5 条候选 category / bid / budget 恒定', '<code class="mono">n</code> 在组内以 40 递增，而 40 % 8 = 40 % 20 = 40 % 5 = 0 ⇒ 类目、出价、预算档位三者全部相同（实测 ' + ST.catOne + '/' + ST.total + ' 组）。', 'warn'],
+      ['87.5% 的 categoryCode 输入候选为 0', '(region × ageBucket × gender) 共 ' + ST.total + ' 组，每组只有 <b>1</b> 个可用类目；叠加 8 个 category ⇒ ' + ST.comboTotal + ' 种请求组合中 <b>' + ST.comboZero + ' 种（' + zeroPct + '%）</b>候选为 0。若再叠加年龄桶不可达，实际可用组合只剩 <b>' + (ST.total - ST.unreach) + '</b> 种。', 'err']
+    ].map(f => '<div class="rt-alert ' + f[2] + ' mb-2"><span>' + (f[2] === 'err' ? '⚠' : '◐') + '</span><div><b>' + f[0] + '</b><div class="text-[12.5px] mt-0.5">' + f[1] + '</div></div></div>').join('');
+
+    return RTw.card('定向组合可达性体检（seed-demo.sql 200 条 · 实测结论）', RTw.tag('partial', '数据失真'),
+      '<div class="grid lg:grid-cols-4 gap-3 mb-4">' +
+      kpi(ST.unreach + ' / ' + ST.total, '三元组不可达', 'ageBucket 口径不一致（§11-2）', 'err') +
+      kpi('0', 'gender=0 命中条数', 'unknown 不存在于 seed（§11-2）', 'err') +
+      kpi(ST.degenerate + ' / ' + ST.total, '二价退化的三元组', '组内 bid 相同 ⇒ 折扣恒 0（§11-2c）', 'warn') +
+      kpi(zeroPct + '%', 'category 输入候选为 0', ST.comboZero + ' / ' + ST.comboTotal + ' 种组合（§11-2b）', 'err') +
+      '</div>' +
+      findings +
+      '<div class="grid lg:grid-cols-2 gap-5 mt-5">' +
+      '<div><div class="text-[13px] font-bold mb-2">失真比例（按 40 个三元组计）</div>' + bars + '</div>' +
+      '<div><div class="text-[13px] font-bold mb-2">年龄段桶口径对照</div>' + ageChips + '</div>' +
+      '</div>' +
+      '<div class="mt-5"><div class="text-[13px] font-bold mb-2">速查表全量渲染（附录 C，由 MOCK.SEED.cheatSheet 计算）</div>' + tbl +
+      '<div class="rt-hint mt-2">复核方式（只读 SQL，无需改数据）：按 <code class="mono">dim_type=1/2/3</code> 三 JOIN 分组统计 <code class="mono">COUNT(DISTINCT category_code)</code>，若 &gt; 1 则本表结论错。' +
+      RTw.ev('附录 C 尾注 · docs/verify_seed_demo_distribution.py') + '</div></div>' +
+      '<div class="rt-alert info mt-4"><span>◇</span><div>若改用 <code class="mono">tools/gen_ad_data.py</code> 的 50 万条数据，本表全部失效：候选规模 P50=138、出价呈对数正态长尾 ⇒ <b>二价折扣可见</b>，但地域取值涨到 4748 个，<b>必须靠字典接口取</b>（' + DICT_API + '）。' +
+      RTw.ev('Q14 · §10.3-1') + '</div></div>',
+      { right: RTw.ev('附录 C · §11-2 / 2b / 2c · seed-demo.sql:54-56,63-68,75,83,91') });
+  }
+
+  /* ============================ 区块 5：接口契约 ============================ */
+  function contractCard() {
+    const apiRows = M.APIS.filter(a => ['POST', 'PUT', 'GET'].indexOf(a.m) >= 0 && (a.p.indexOf('/admin/ad') === 0 || a.p === '/admin/targeting/values'));
+    return RTw.card('本页依赖的接口', RTw.tag('done'),
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>方法</th><th>路径</th><th>用途</th><th>状态</th><th>缺口</th></tr></thead><tbody>' +
+      apiRows.map(a => '<tr><td class="mono font-semibold">' + a.m + '</td><td class="mono">' + a.p + '</td><td>' + RTw.esc(a.use) + '</td>' +
+        '<td>' + RTw.tag(a.st) + '</td><td class="text-[12px]">' + RTw.esc(a.note || (a.st === 'new' ? '代码中未发现，前端需后端补接口' : '可直接对接')) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="rt-alert warn mt-4"><span>⚠</span><div><b>' + DICT_API + '</b> ' + RTw.tag('new', '需新增接口') +
+      '：入参 <code class="mono">dimType</code>，期望 <code class="mono">data = [{dimValue, cnt}]</code>。' +
+      'SQL 已写好（<code class="mono">AdMapper.listTargetingValues/countTargetingValues:58,69</code>）但<b>无任何调用方</b> ⇒ 属「补一层 Controller 即可」的最小成本接口（§10.3-1）。' +
+      ' 本编辑器里地域/兴趣的下拉候选目前只能取 seed 的 ' + SEED.REG.length + ' / ' + seedInterest.length + ' 个值。' +
+      ' ' + RTw.ev('§11-11 死代码 · §10.3 清单第 1 项') + '</div></div>',
+      { right: RTw.ev('§7 接口清单 · §10.3 后端需补接口清单') });
+  }
+
+  /* ============================ 提交弹窗 ============================ */
+  function submitModal() {
+    const ad = M.AD_DETAIL.ad;
+    const body = {
+      advertiserId: ad.advertiserId,
+      title: ad.title,
+      creativeUrl: ad.creativeUrl,
+      categoryCode: ad.categoryCode,
+      bid: ad.bid,
+      dailyBudget: ad.dailyBudget,
+      status: M.ENUMS.adStatus[0].v,   // 新建默认在投；3 不可指定（FR-A5）
+      targets: targetsMode === 'clear' ? [] : rows.map(r => ({ dimType: r.dimType, dimValue: r.dimValue }))
+    };
+    const tri = '<div class="grid lg:grid-cols-3 gap-3 my-4">' +
+      triCard('"targets" 键缺失', '不动', '只改出价/预算时用这一态') +
+      triCard('"targets": []', '清空（需二次确认）', '清空 ⇒ 检索恒空 ⇒ 必须弹确认框') +
+      triCard('"targets": [ …≥1 ]', '全删重插', '覆盖式替换，同事务、单条多值 INSERT') +
+      '</div>';
+    RTw.modal('提交定向 · ' + RTw.api('POST', '/admin/ad') + ' / ' + RTw.api('PUT', '/admin/ad/' + ad.id),
+      '<div class="rt-alert info mb-3"><span>◇</span><div>原型不发起请求。下面是要发给后端的<b>请求体契约</b>（' +
+      RTw.ev('AdUpsertRequest:27-76 · TargetItem:12-24') + '）。</div></div>' +
+      RTw.json(body) + tri +
+      '<div class="text-[13px] font-bold mb-1.5">定向三态语义（FR-A10）</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>请求形态</th><th>服务端行为</th><th>SQL</th><th>前端注意</th></tr></thead><tbody>' +
+      '<tr><td class="mono">null / 键不存在</td><td>完全不动定向</td><td class="text-[12px]">不发 DELETE、不发 INSERT</td><td class="text-[12px]">编辑出价时必须<b>不传</b>该键</td></tr>' +
+      '<tr><td class="mono">[]</td><td>清空全部定向</td><td class="text-[12px]">DELETE ad_target WHERE ad_id = ?</td><td class="text-[12px]" style="color:#b3261e">必须二次确认「清空后该广告永远检索不到」</td></tr>' +
+      '<tr><td class="mono">[ ≥1 项 ]</td><td>全删重插（覆盖式）</td><td class="text-[12px]">DELETE + INSERT … VALUES (…),(…) 单次往返</td><td class="text-[12px]">不是 PATCH：提交的就是最终集合</td></tr>' +
+      '</tbody></table></div>' +
+      '<div class="rt-alert err mt-4"><span>⚠</span><div><b>新建（POST）必须 ≥ 1 条定向，否则 400</b>：' +
+      '<code class="mono">msg="新建广告必须至少带 1 条定向条件"</code>（' + RTw.ev('AdAdminService:53-55 · FR-A2') + '）。' +
+      '原因不是校验洁癖 —— <b>无定向的广告 <code class="mono">findCandidates</code> 永远 JOIN 不上</b>（三维度求交缺一行就交空），' +
+      '放进候选集也只会白耗预算与 RT，所以后端在入口就拒绝。</div></div>' +
+      '<div class="rt-hint mt-3">更新（PUT）另一处坑：DTO 上 <code class="mono">title/creativeUrl/categoryCode/bid/dailyBudget</code> 全部必填，' +
+      '只传 <code class="mono">bid</code> 会得 400 ⇒ 必须先 GET 回填完整表单（FR-A11）。</div>',
+      '<button class="rt-btn" onclick="RT.closeModal()">关闭</button>' +
+      '<button class="rt-btn primary" id="mock-ok">模拟成功（仅演示）</button>');
+    const ok = document.getElementById('mock-ok');
+    if (ok) ok.onclick = () => {
+      RTw.closeModal();
+      const note = document.getElementById('ed-note');
+      if (note) note.innerHTML = '<div class="rt-alert done mt-4"><span>✓</span><div><b>已创建 #201</b>（mock，未发请求）' +
+        '⇒ 真实返回 <code class="mono">{code:0,msg:"ok",data:{id:201}}</code>，前端跳 ' +
+        '<a class="underline" href="ads-detail.html">广告详情</a>。定向写入与 ad 同事务，中途失败不留孤儿行（FR-A1）。' +
+        ' ' + RTw.ev('AdAdminController:50-54 · AdAdminService:48-72') + '</div></div>';
+    };
+  }
+
+  /* ============================ new 态：字典接口缺失的降级面 ============================ */
+  function dictDowngradeCard() {
+    const api = M.APIS.filter(a => a.p === '/admin/targeting/values')[0] || {};
+    const rows = [
+      ['dim_type=1 地域', SEED.REG.length, 4748, '硬编码 5 个码只能覆盖 seed；gen_ad_data 数据集下无法穷举', 'AdMapper.java:65-67 · seed-demo.sql:75'],
+      ['dim_type=4 兴趣', seedInterest.length, 20, 'seed 5 个可枚举，造数 20 个（Zipf α=0.8）需接口', 'seed-demo.sql:99 · gen_ad_data.py:153,217'],
+      ['dim_type=2 年龄段', E.ageBuckets.length, E.ageBuckets.length, '代码固定 7 桶 ⇒ <b>不需要接口</b>，可直接前端下拉', 'TargetingMapper:21-22'],
+      ['dim_type=3 性别', E.genderMap.length, E.genderMap.length, '代码固定 male/female/unknown ⇒ <b>不需要接口</b>', 'TargetingMapper:46-50'],
+      ['dim_type=5/6 系统·设备', 0, 0, '代码侧既无字典也无请求字段 ⇒ 接口也救不了（FR-B14）', 'BidRequest（无对应字段）']
+    ];
+    return RTw.card('字典接口缺失时这个编辑器能做成什么样', RTw.tag('new', '需新增接口'),
+      '<div class="rt-alert err mb-4"><span>⚠</span><div><b>' + RTw.api('GET', '/admin/targeting/values') + '</b> —— 地域与兴趣两个维度的候选值<b>没有真接口可调</b>。' +
+      'SQL 已经写好（<code class="mono">AdMapper.listTargetingValues / countTargetingValues:58,69</code>），' +
+      '<b>缺的只是一层 Controller</b>，需求文档把它列为补接口清单的第 1 项（成本「低」）。' + RTw.ev('§10.3-1 · §7-23') + '</div></div>' +
+      RTw.json({ dimType: 1, page: 1, pageSize: 50, keyword: '杭州' }) +
+      '<div class="rt-hint mt-2">期望契约：<code class="mono">' + RTw.api('GET', '/admin/targeting/values') + '?dimType=1</code> ⇒ ' +
+      '<code class="mono">data = [{dimValue, cnt}]</code>' + RTw.ev(api.use + ' · ' + (api.note || '')) + '</div>' +
+      '<div class="rt-scroll-x mt-4"><table class="rt-tbl"><thead><tr>' +
+      '<th>维度</th><th>本页可枚举数</th><th>库中实际取值数</th><th>降级处理</th><th>证据</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(r => '<tr' + (r[1] < r[2] ? ' style="background:#fffbf3"' : '') + '>' +
+        '<td class="font-semibold text-[12.5px]">' + r[0] + '</td>' +
+        '<td class="n mono">' + r[1] + '</td><td class="n mono">' + r[2] + '</td>' +
+        '<td class="text-[12px]">' + r[3] + '</td><td>' + RTw.ev(r[4]) + '</td></tr>').join('') +
+      '</tbody></table></div>' +
+      '<div class="grid lg:grid-cols-2 gap-3 mt-4">' +
+      '<div class="rt-flow-node" style="border-left-color:#9a6400"><div class="t">现在能给的（本原型采用的方案）</div>' +
+      '<div class="d">地域：seed 的 5 个码进 <code class="mono">datalist</code>，但输入框<b>允许自由填写</b> ⇒ ' +
+      '面试官问「4748 个怎么办」时的答案是「等接口」。兴趣：同上。年龄段/性别：走代码固定的下拉，<b>不依赖任何新接口</b>。</div></div>' +
+      '<div class="rt-flow-node" style="border-left-color:#b3261e"><div class="t">上线前必须换掉的</div>' +
+      '<div class="d">自由填写会把无效码写进 <code class="mono">ad_target</code>：FR-A6 只校验「非空 + ≤64 字符」，' +
+      '<b>不校验值是否存在</b> ⇒ 写 <code class="mono">999999</code> 能通过校验但永远 JOIN 不上，' +
+      '形成「看起来配了、实际投不出去」的死广告。这是必须补接口的真正理由，不是为了下拉好看。</div></div>' +
+      '</div>' +
+      '<div class="rt-alert info mt-4"><span>◇</span><div>另两个更省事的替代方案（供拍板）：' +
+      '① 前端内置行政区划码静态包（几万条，体积大但零后端改动）；' +
+      '② 把定向值改为「从已有广告反查」（仍需接口，只是可加进程内缓存）。' + RTw.ev('§10.3-1「建议加进程内缓存」') + '</div></div>',
+      { right: RTw.ev('§6.2 P3 · §6.3 P3 缺什么 · §7-23') });
+  }
+
+  /* ============================ 渲染 & 事件 ============================ */
+  function render(state) {
+    document.getElementById('state-banner').innerHTML = RTw.stateBanner();
+    const pg = document.getElementById('pg');
+    if (state === 'loading') {
+      pg.innerHTML = RTw.card('定向条件配置', RTw.tag('done'),
+        '<div class="rt-alert info mb-4"><span>◇</span><div>正在按 <code class="mono">GET /admin/ad/85</code> 回填完整表单（FR-A11：PUT 为全量必填，不支持字段级 PATCH）…骨架占位，不发请求。</div></div>' +
+        '<div class="rt-scroll-x"><table class="rt-tbl">' + RTw.skeleton(5, 6) + '</table></div>',
+        { right: RTw.ev('§6.2 P3 · AdAdminService:75-81') });
+      return;
+    }
+    let html = ctxCard() + matrixCard() + editorCard(state);
+    if (state === 'new') html += dictDowngradeCard();
+    if (state !== 'perm') html += healthCard() + contractCard();
+    pg.innerHTML = html;
+  }
+
+  function repaintRow(i) {
+    const tr = document.querySelector('#ed-tbl tr[data-row="' + i + '"]');
+    const r = rows[i];
+    if (!tr || !r) return;
+    tr.querySelector('[data-cell="v"]').innerHTML = valControl(r, i);
+    tr.querySelector('[data-cell="s"]').innerHTML = (rc => '<span class="rt-chip ' + rc.k + '">' + rc.t + '</span>' +
+      '<div class="text-[11px] text-[#66709a] mt-1" style="line-height:1.55">' + rc.s + '</div>')(reach(r));
+    const errs = validate(r);
+    tr.querySelector('[data-cell="e"]').innerHTML = errs.length
+      ? '<div class="text-[11.5px]" style="color:#b3261e">' + errs.map(x => '<div>· ' + RTw.esc(x) + '</div>').join('') + '</div>'
+      : '<div class="text-[11.5px]" style="color:#0c7a63">✓ 通过 FR-A6 校验</div>';
+    tr.style.background = errs.length ? '#fffafa' : '';
+  }
+
+  document.getElementById('pg').addEventListener('change', (ev) => {
+    const el = ev.target.closest('[data-f]');
+    if (!el) return;
+    const i = Number(el.dataset.i);
+    if (el.dataset.f === 't') { rows[i].dimType = Number(el.value); rows[i].dimValue = ''; lastValidate = null; repaintRow(i); updateCounter(); return; }
+    rows[i].dimValue = el.value; lastValidate = null; repaintRow(i); updateCounter();
+  });
+  document.getElementById('pg').addEventListener('input', (ev) => {
+    const el = ev.target.closest('[data-f="v1"]');
+    if (!el) return;
+    const i = Number(el.dataset.i);
+    rows[i].dimValue = el.value; lastValidate = null;
+    const tr = document.querySelector('#ed-tbl tr[data-row="' + i + '"]');
+    if (tr) {
+      const cell = tr.querySelector('[data-cell="e"]');
+      const errs = validate(rows[i]);
+      cell.innerHTML = errs.length
+        ? '<div class="text-[11.5px]" style="color:#b3261e">' + errs.map(x => '<div>· ' + RTw.esc(x) + '</div>').join('') + '</div>'
+        : '<div class="text-[11.5px]" style="color:#0c7a63">✓ 通过 FR-A6 校验</div>';
+      const rc = reach(rows[i]);
+      tr.querySelector('[data-cell="s"]').innerHTML = '<span class="rt-chip ' + rc.k + '">' + rc.t + '</span>' +
+        '<div class="text-[11px] text-[#66709a] mt-1" style="line-height:1.55">' + rc.s + '</div>';
+      tr.style.background = errs.length ? '#fffafa' : '';
+      const hint = tr.querySelector('[data-len]');
+      if (hint) hint.textContent = String(rows[i].dimValue || '').length + ' / ' + MAXLEN;
+    }
+    updateCounter();
+  });
+  document.getElementById('pg').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-act]');
+    if (!b) return;
+    const act = b.dataset.act, i = Number(b.dataset.i);
+    if (act === 'add') { rows.push({ dimType: 1, dimValue: '' }); render(RTw._cur); }
+    else if (act === 'del') { rows.splice(i, 1); lastValidate = null; render(RTw._cur); }
+    else if (act === 'clear') {
+      RTw.modal('确认清空定向？',
+        '<div class="rt-alert err"><span>⚠</span><div><b>targets = []（清空）</b><br>' +
+        '该广告将<b>永远无法被 findCandidates 检索到</b>：三维度 JOIN 无一行可交 ⇒ 每次请求都走兜底。<br>' +
+        '<span class="rt-hint">后端行为：DELETE ad_target WHERE ad_id = ? （' + RTw.ev('AdAdminService:104-125 · FR-A10') + '）</span></div></div>',
+        '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
+        '<button class="rt-btn danger" id="cfm-clear">确认清空</button>');
+      const c = document.getElementById('cfm-clear');
+      if (c) c.onclick = () => { targetsMode = 'clear'; RTw.closeModal(); render(RTw._cur); };
+    } else if (act === 'reset') {
+      rows = M.AD_DETAIL.targets.map(t => ({ dimType: t.dimType, dimValue: t.dimValue }));
+      targetsMode = 'replace'; lastValidate = null; render(RTw._cur);
+    } else if (act === 'submit') {
+      const bad = allErrs();
+      if (!rows.length && targetsMode !== 'clear') { RTw.modal('targets 不能为空', '<div class="rt-alert err"><span>⚠</span><div>当前 0 条定向 ⇒ <code class="mono">POST /admin/ad</code> 返回 400「新建广告必须至少带 1 条定向条件」（FR-A2）；<code class="mono">PUT</code> 传 <code class="mono">[]</code> 会让该广告彻底检索不到（FR-A10）。</div></div>', '<button class="rt-btn" onclick="RT.closeModal()">返回补全</button>'); return; }
+      lastValidate = bad;
+      if (bad.length) { render(RTw._cur); return; }
+      if (targetsMode === 'clear') { render(RTw._cur); return; }
+      submitModal();
+      return;
+    }
+  });
+
+  function updateCounter() {
+    const el = document.querySelector('[data-counter]');
+    if (el) el.innerHTML = '当前 <b>' + rows.length + '</b> 条 · 其中会被检索命中 <b>' +
+      rows.filter(r => validate(r).length === 0 && reach(r).k === 'on').length + '</b> 条';
+  }
+
+  RTw.boot({
+    title: '定向条件配置',
+    crumb: [{ label: '投放管理' }, { label: '广告详情 · 编辑', href: 'ads-detail.html' }, { label: '定向条件配置' }],
+    subtitle: 'P3 定向编辑器独立视图 · 只有 dim_type 1/2/3 影响检索',
+    state: 'partial',
+    states: ['normal', 'loading', 'empty', 'error', 'new', 'perm'],
+    src: 'docs/requirements-v1-dev.md §5.1 FR-A6 · §5.2 FR-B9/B13/B14 · §6.2 P3 · §8.2 · 附录 C',
+    onState: render
+  });
+})();
+</script>
+</body></html>

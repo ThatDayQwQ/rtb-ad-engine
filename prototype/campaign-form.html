@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>新建/编辑计划 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .form-card { background: #fff; border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); }
+  .form-hd { padding: 13px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  .form-bd { padding: 16px 18px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 18px; }
+  @media (max-width: 1100px) { .grid2, .grid3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .fl { font-size: 12.5px; color: var(--ink-2); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
+  .fl em { color: var(--fake); font-style: normal; }
+  .fhint { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; }
+  .ferr { color: var(--fake); font-size: 11.5px; margin-top: 4px; display: none; }
+  .ferr.on { display: block; }
+  .back { font-size: 12.5px; color: var(--ink-2); text-decoration: none; }
+  .back:hover { color: var(--brand); }
+  .num-big { font-size: 15px; font-weight: 600; }
+  .foot-bar { display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+    border-top: 1px solid var(--line); background: #fafbfc; border-radius: 0 0 var(--r) var(--r); }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var M = window.MOCK;
+  var qs = new URLSearchParams(location.search);
+  var editId = Number(qs.get('id')) || 0;
+  var src = editId ? M.CAMPAIGNS.rows.filter(function (r) { return r.id === editId; })[0] : null;
+  var isEdit = !!src;
+
+  var form = isEdit
+    ? { title: src.name, creativeUrl: src.creativeUrl, categoryCode: src.categoryCode,
+        region: src.region, ageBucket: src.ageBucket, gender: src.gender === 'male' ? 1 : 2,
+        interest: '', bid: src.bid, dailyBudget: src.dailyBudget }
+    : Object.assign({}, M.FORM.defaults);
+
+  RT.boot({
+    page: 'campaigns',
+    title: isEdit ? '编辑计划' : '新建计划',
+    crumb: '广告主控制台 / 广告计划管理 /',
+    mount: 'page'
+  });
+  RT.onState(render);
+
+  function opt(list, cur, valKey, nameKey) {
+    return list.map(function (x) {
+      var v = valKey ? x[valKey] : x;
+      var n = nameKey ? x[nameKey] : x;
+      return '<option value="' + RT.esc(v) + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' +
+        RT.esc(n) + '</option>';
+    }).join('');
+  }
+
+  function formHtml() {
+    return '<div class="sp-b mb12">' +
+        '<a class="back" href="campaigns.html">← 返回计划列表</a>' +
+        RT.badge('done', '新建与编辑后端均已提供接口') +
+      '</div>' +
+
+      '<div class="form-card mb16">' +
+        '<div class="form-hd"><span class="rt-card-t">基本信息</span></div>' +
+        '<div class="form-bd"><div class="grid2">' +
+          '<div><div class="fl">计划名称 <em>*</em></div>' +
+            '<input class="rt-in" id="f-title" placeholder="例如：618大促-女装主推" value="' + RT.esc(form.title) + '">' +
+            '<div class="ferr" id="e-title"></div></div>' +
+          '<div><div class="fl">行业类目 <em>*</em></div>' +
+            '<select class="rt-sel" id="f-cat">' + opt(M.CATEGORY, form.categoryCode, 'code', 'name') + '</select></div>' +
+          '<div style="grid-column:1/-1"><div class="fl">素材地址 <em>*</em></div>' +
+            '<input class="rt-in" id="f-url" placeholder="https://cdn.example.com/creative/1.jpg" value="' + RT.esc(form.creativeUrl || '') + '">' +
+            '<div class="fhint">图片或视频的可访问地址，用于广告展示</div>' +
+            '<div class="ferr" id="e-url"></div></div>' +
+        '</div></div>' +
+      '</div>' +
+
+      '<div class="form-card mb16">' +
+        '<div class="form-hd"><span class="rt-card-t">投放人群</span>' +
+          RT.badge('done', '地域 / 年龄段 / 性别三个条件参与实时竞价匹配') + '</div>' +
+        '<div class="form-bd">' +
+          '<div class="grid3">' +
+            '<div><div class="fl">地域</div><select class="rt-sel" id="f-region">' +
+              M.REGIONS.map(function (v) {
+                return '<option value="' + v + '"' + (form.region === v ? ' selected' : '') + '>' +
+                  RT.esc(M.REGION_NAME[v] || v) + '</option>';
+              }).join('') + '</select></div>' +
+            '<div><div class="fl">年龄段</div><select class="rt-sel" id="f-age">' +
+              opt(M.AGE_BUCKETS, form.ageBucket) + '</select></div>' +
+            '<div><div class="fl">性别</div><select class="rt-sel" id="f-gender">' +
+              '<option value="1"' + (form.gender === 1 ? ' selected' : '') + '>男</option>' +
+              '<option value="2"' + (form.gender === 2 ? ' selected' : '') + '>女</option>' +
+              '</select></div>' +
+          '</div>' +
+          '<div class="mt12"><div class="fl">兴趣标签' + RT.badge('mock', '兴趣定向暂未参与实时匹配，设置后仅保存不生效') + '</div>' +
+            '<select class="rt-sel" id="f-interest" style="max-width:260px"><option value="">不限</option>' +
+              opt(['数码科技', '游戏', '教育', '电商', '旅游'], form.interest) + '</select>' +
+            '<div class="fhint">当前仅支持按地域、年龄段、性别筛选人群；兴趣标签可保存，但不会影响实际投放</div></div>' +
+          '<div class="ferr" id="e-dim"></div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="form-card mb16">' +
+        '<div class="form-hd"><span class="rt-card-t">出价与预算</span>' +
+          RT.badge('done', '出价与日预算保存后立即生效') + '</div>' +
+        '<div class="form-bd"><div class="grid2">' +
+          '<div><div class="fl">单次展现出价（元）<em>*</em></div>' +
+            '<input class="rt-in" id="f-bid" type="number" step="0.01" min="0.01" value="' + form.bid + '">' +
+            '<div class="fhint">用户看到一次广告后你愿意支付的最高价格；实际按二价结算，通常低于此值</div>' +
+            '<div class="ferr" id="e-bid"></div></div>' +
+          '<div><div class="fl">折合千次展现成本（CPM）</div>' +
+            '<div class="rt-in" style="background:#f7f8fa;display:flex;align-items:center">' +
+              '<span class="num-big rt-num" id="cpm">' + RT.money(form.bid * 1000) + '</span>' +
+              '<span class="rt-hint" style="margin-left:6px">元/千次</span></div>' +
+            '<div class="fhint">按单次出价自动换算，仅供估算参考</div></div>' +
+          '<div><div class="fl">日预算（元）<em>*</em></div>' +
+            '<input class="rt-in" id="f-budget" type="number" step="100" min="1" value="' + form.dailyBudget + '">' +
+            '<div class="fhint">当日消耗达到预算后自动停止投放，次日自动恢复</div>' +
+            '<div class="ferr" id="e-budget"></div></div>' +
+        '</div></div>' +
+        '<div class="foot-bar">' +
+          '<button class="rt-btn pri lg" id="btn-save">' + (isEdit ? '保存修改' : '保存并投放') + '</button>' +
+          '<a class="rt-btn lg" href="campaigns.html">取消</a>' +
+          '<span class="rt-hint" style="margin-left:auto">演示页面，不会提交到服务端</span>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function collect() {
+    var g = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
+    return {
+      title: g('f-title'), categoryCode: g('f-cat'), creativeUrl: g('f-url'),
+      region: g('f-region'), ageBucket: g('f-age'), gender: Number(g('f-gender')) || 1,
+      interest: g('f-interest'),
+      bid: Number(g('f-bid')), dailyBudget: Number(g('f-budget'))
+    };
+  }
+
+  function setErr(id, msg) {
+    var e = document.getElementById(id);
+    if (!e) return;
+    if (msg) { e.textContent = msg; e.classList.add('on'); }
+    else { e.textContent = ''; e.classList.remove('on'); }
+  }
+
+  function validate(v) {
+    var ok = true;
+    if (!v.title) { setErr('e-title', '请填写计划名称'); ok = false; }
+    else if (v.title.length > M.RULES.title.max) { setErr('e-title', M.RULES.title.msg); ok = false; }
+    else setErr('e-title');
+    if (!v.creativeUrl) { setErr('e-url', '请填写素材地址'); ok = false; }
+    else if (v.creativeUrl.length > M.RULES.creativeUrl.max) { setErr('e-url', M.RULES.creativeUrl.msg); ok = false; }
+    else setErr('e-url');
+    if (!(v.bid > 0)) { setErr('e-bid', M.RULES.bid.msg); ok = false; }
+    else setErr('e-bid');
+    if (!(v.dailyBudget >= 1)) { setErr('e-budget', M.RULES.dailyBudget.msg); ok = false; }
+    else setErr('e-budget');
+    setErr('e-dim');
+    return ok;
+  }
+
+  function bind() {
+    var bid = document.getElementById('f-bid');
+    var cpm = document.getElementById('cpm');
+    if (bid && cpm) bid.oninput = function () {
+      var v = Number(bid.value);
+      cpm.textContent = v > 0 ? RT.money(v * 1000) : '—';
+    };
+    var save = document.getElementById('btn-save');
+    if (save) save.onclick = function () {
+      var v = collect();
+      if (!validate(v)) { RT.toast('请检查表单中标红的内容'); return; }
+      RT.modal(isEdit ? '保存修改' : '保存并投放',
+        '<div class="rt-alert ok"><b>校验通过</b><span>计划「' + RT.esc(v.title) + '」已' +
+        (isEdit ? '更新' : '创建') + '，将立即参与实时竞价。</span></div>' +
+        '<table class="rt-tbl" style="min-width:0"><tbody>' +
+        '<tr><td style="width:120px">投放人群</td><td>' + RT.esc(M.REGION_NAME[v.region] || v.region) + ' · ' +
+          RT.esc(v.ageBucket) + ' · ' + (v.gender === 1 ? '男' : '女') +
+          (v.interest ? ' · 兴趣 ' + RT.esc(v.interest) + '（暂不生效）' : '') + '</td></tr>' +
+        '<tr><td>出价</td><td class="rt-num">' + RT.money(v.bid, 4) + ' 元/次　≈ CPM ' + RT.money(v.bid * 1000) + ' 元</td></tr>' +
+        '<tr><td>日预算</td><td class="rt-num">' + RT.money(v.dailyBudget) + ' 元</td></tr>' +
+        '</tbody></table>',
+        '<button class="rt-btn" onclick="RT.closeModal()">留在此页</button>' +
+        '<button class="rt-btn pri" onclick="location.href=\'campaigns.html\'">返回计划列表</button>');
+    };
+  }
+
+  function normal() { return formHtml(); }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="form-card"><div class="form-bd">' +
+        [0, 1, 2, 3, 4, 5].map(function () {
+          return '<div style="display:flex;gap:12px;margin-bottom:14px"><div class="rt-sk" style="width:110px"></div>' +
+            '<div class="rt-sk" style="flex:1;height:30px"></div></div>';
+        }).join('') + '</div></div>';
+      return;
+    }
+
+    if (state === 'empty') {
+      host.innerHTML = '<div class="sp-b mb12"><a class="back" href="campaigns.html">← 返回计划列表</a></div>' +
+        RT.emptyBox('要编辑的计划不存在或已被删除',
+          '该计划可能已被删除，请返回列表重新选择。', '返回计划列表', 'btn-back');
+      var b = document.getElementById('btn-back');
+      if (b) b.onclick = function () { location.href = 'campaigns.html'; };
+      return;
+    }
+
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('保存失败',
+        '服务返回「系统繁忙，请稍后重试」。你填写的内容不会丢失，可稍后再次保存。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+
+    host.innerHTML = normal();
+    bind();
+  }
+})();
+</script>
+</body>
+</html>

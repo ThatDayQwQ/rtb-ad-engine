@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>预算与余额 · RTB 竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js" onerror="this.style.display='none'"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head><body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="static-alert" class="mb-5"></div>
+      <div id="page"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+/* ==========================================================================
+ * P7 预算与余额看板 · 数据源 Redis budget:/spent: + ad 表
+ * 接口 GET /admin/balance / POST /admin/budget/reset —— §7 第 15/16 行【建议新增】
+ * 本页只做演示交互，不含业务逻辑、不发网络请求、不连 Redis。
+ * ======================================================================== */
+(function () {
+  'use strict';
+
+  /* ---- 列定义：与 MOCK.BUDGET.rows 的字段一一对应，不得增删 ---- */
+  const COLS = [
+    { key: 'adId',        cn: '广告 adId',   src: 'ad.id',              type: 'adid' },
+    { key: 'budgetKey',   cn: '余额 key',    src: 'Redis key',          type: 'key',  wrap: 1 },
+    { key: 'remain',      cn: '剩余 remain（元）', src: 'budget 值 / 100', type: 'money', num: 1 },
+    { key: 'spentKey',    cn: '消耗 key',    src: 'Redis key',          type: 'key',  wrap: 1 },
+    { key: 'spent',       cn: '已消耗 spent（元）', src: 'spent 值 / 100', type: 'money', num: 1 },
+    { key: 'dailyBudget', cn: '日预算 daily_budget（元）', src: 'ad.daily_budget', type: 'money', num: 1 },
+    { key: 'status',      cn: '投放状态 status', src: 'ad.status',      type: 'status' },
+    { key: 'ttl',         cn: 'key 过期时间 TTL', src: 'Redis TTL',     type: 'ttl' },
+    { key: 'note',        cn: '备注',        src: '—（说明列）',         type: 'note', wrap: 1 }
+  ];
+  const NC = COLS.length;
+  const DATE = MOCK.BUDGET.date;                       // '20261103'，来自 mock 而非本机时钟
+  const STATUS = {};
+  MOCK.ENUMS.adStatus.forEach(s => { STATUS[s.v] = s; });
+
+  /* Redis 侧整数分（= 元 × 100），仅用于展示换算，不新增 mock 字段 */
+  const cents = (yuan) => (yuan == null ? null : Math.round(Number(yuan) * 100));
+
+  function rows() {
+    if (RT.is('empty') || RT.is('loading') || RT.is('error') || RT.is('perm')) return [];
+    return MOCK.BUDGET.rows;
+  }
+
+  /* ---- 剩余/日预算 进度条（.rt-lat，RTB 特色：烧钱速度一眼可见） ---- */
+  function bar(r) {
+    const pct = r.dailyBudget > 0 ? Math.min(100, Math.max(0, r.spent / r.dailyBudget * 100)) : 100;
+    const dead = r.status === 3 || pct >= 100;
+    return '<div class="flex items-center gap-2" style="min-width:150px">' +
+      '<div class="rt-lat flex-1"><i style="width:' + pct.toFixed(1) + '%"></i></div>' +
+      '<span class="num text-[11.5px]" style="color:' + (dead ? '#b3261e' : pct > 85 ? '#9a6400' : '#0c7a63') + '">' +
+      pct.toFixed(1) + '%</span></div>' +
+      (dead ? '<div class="text-[10.5px]" style="color:#b3261e">预算已打满</div>' : '');
+  }
+
+  function cell(r, c) {
+    const v = r[c.key];
+    switch (c.type) {
+      case 'adid':   return '<a class="mono underline" href="ads-detail.html?id=' + RT.esc(v) + '">' + RT.esc(v) + '</a>';
+      case 'key':    return '<code class="rt-ev mono" style="font-size:11.5px">' + RT.esc(v) + '</code>';
+      case 'money':  return RT.money(v, 2);
+      case 'status': {
+        const s = STATUS[v] || { label: String(v), tone: 'muted' };
+        return RT.esc(v) + ' ' + RT.badge(s.tone === 'warn' ? 'err' : s.tone, s.label);
+      }
+      case 'ttl':    return '<span class="mono text-[12px]">' + RT.esc(v) + '</span>';
+      case 'note':   return v ? '<span class="rt-hint">' + RT.esc(v) + '</span>' : '<span class="rt-na">—</span>';
+      default:       return RT.esc(RT.null2(v, '—'));
+    }
+  }
+
+  /* ===================== 余额表 ===================== */
+  function body() {
+    if (RT.is('loading')) return RT.skeleton(4, NC);
+    if (RT.is('error'))   return RT.errRow(NC);
+    if (RT.is('perm'))    return RT.emptyRow(NC, '权限不足（模拟态）', '预算属广告主私有资金数据。后端 §9.5 证实无认证无授权 ⇒ 真实情况任何访客可读可改任意广告主预算；此态为产品决定补登录后才会出现的分支。');
+    const list = rows();
+    if (!list.length) return RT.emptyRow(NC, '无数据（key 不存在 ⇒ 未播种）',
+      '该广告从未参与竞价 ⇒ Redis 中不存在 budget:{adId}:' + RT.esc(DATE) + '（检索阶段 warmBudgets 只为本轮候选播种，BudgetKeyCleaner 又每天 01:00 清理早于「今天-1」的 key）。' +
+      '需求文档 §6.2 P7 明确要求空态显示「未播种」，不得显示成 0 元预算。');
+    return list.map(r =>
+      '<tr' + (r.status === 3 ? ' class="is-dead"' : '') + '>' +
+      COLS.map(c => '<td' + (c.num ? ' class="n"' : (c.wrap ? ' class="wrap"' : '')) + '>' + cell(r, c) + '</td>').join('') +
+      '<td>' + bar(r) + '</td>' +
+      '<td><button class="rt-btn sm warn" data-reset="' + RT.esc(r.adId) + '">重置当日预算</button></td>' +
+      '<td><button class="rt-btn sm" data-lua="' + RT.esc(r.adId) + '">查看 Lua 扣减</button></td>' +
+      '</tr>').join('');
+  }
+
+  function tableCard() {
+    const list = rows();
+    const sum = list.reduce((a, r) => a + Number(r.spent), 0);
+    const cap = list.reduce((a, r) => a + Number(r.dailyBudget), 0);
+    return RT.card(
+      '预算余额表 · <span class="mono text-[13px]">Redis budget: / spent: × ad 表</span>',
+      RT.badge('new', '需 GET /admin/balance') + RT.ev('§6.2 P7 · §7 第 15 行 · BudgetService:79-89,165'),
+      '<div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-3">' +
+        kpi('参与演示广告数', list.length, '行 = MOCK.BUDGET.rows', '#1a4fd6') +
+        kpi('已消耗合计', RT.money(+sum.toFixed(2), 2), 'Σ spent（元）÷ 100 换算', '#9a6400') +
+        kpi('日预算合计', RT.money(+cap.toFixed(2), 2), 'Σ ad.daily_budget（元）', '#0c7a63') +
+        kpi('整体烧钱进度', (cap > 0 ? (sum / cap * 100).toFixed(1) : '0.0') + '%', ' spent ÷ daily_budget', '#26327a') +
+      '</div>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" id="rt-budget"><thead><tr>' +
+      COLS.map(c => '<th' + (c.num ? ' class="n"' : '') + '>' + RT.esc(c.cn) +
+        '<div class="mono text-[10px] font-normal" style="color:#8a93b3">' + RT.esc(c.src) + '</div></th>').join('') +
+      '<th style="width:190px">剩余 / 日预算</th><th>操作</th><th>操作</th>' +
+      '</tr></thead><tbody>' + body() + '</tbody></table></div>' +
+      '<div class="rt-hint mt-2">§6.2 P7 还要求一列「<b>已竞次数</b>」：本原型的 <span class="mono">MOCK.BUDGET.rows</span> <b>没有该字段</b>，' +
+      '按「表格列必须与 mock 字段一一对应」的约束<b>不予编造</b>。该数的可能来源是 ' +
+      '<span class="mono">bid_stat_hourly.impressions</span>（P10 数据）或 <span class="mono">ad_freq.cnt</span>（口径是曝光频次、维度已简化为 ad_id），' +
+      '两者都不等于「竞价请求次数」⇒ 已在给 lead 的回报里登记为待补 mock 字段。' + RT.ev('§6.2 P7 · FR-E10 / FR-E11') + '</div>'
+    );
+  }
+  function kpi(t, v, s, color) {
+    return '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">' + RT.esc(t) + '</div>' +
+      '<div class="num text-[20px] font-bold" style="color:' + color + '">' + v + '</div>' +
+      '<div class="text-[11px] text-[#66709a]">' + RT.esc(s) + '</div></div>';
+  }
+
+  /* ===================== Key 模板与单位 ===================== */
+  function keyCard() {
+    return RT.card(
+      'Redis key 模板与「分」单位换算（读这张表必须先懂的两件事）',
+      RT.tag('done', '代码事实') + RT.ev('BudgetService:79-89 · toCents():165 · application.yml:156'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+        '<div class="min-w-0"><div class="text-[12px] font-bold text-[#3c456b] mb-2">key 模板</div>' +
+        '<div class="space-y-2">' +
+        keybox('budget:{adId}:{yyyyMMdd}', '剩余预算（分）。检索阶段 pipeline SETNX 播种 = 日预算分；扣减用 DECRBY。', 'budget:' + '12' + ':' + DATE) +
+        keybox('spent:{adId}:{yyyyMMdd}', '累计消耗（分）。Lua 内 INCRBY 按缺省 0 自动创建，预热阶段<b>不</b>播种。', 'spent:' + '12' + ':' + DATE) +
+        '</div>' +
+        '<div class="rt-hint mt-2">日期来自 <span class="mono">LocalDate.now().format(DATE_FMT)</span> ⇒ <b>按服务器时区 Asia/Shanghai 切日</b>，跨天即为新 key（新的一天预算重置）。' +
+        '本原型锚定 mock 的 <span class="mono">' + RT.esc(DATE) + '</span>，不用本机时钟。</div></div>' +
+        '<div class="min-w-0"><div class="text-[12px] font-bold text-[#3c456b] mb-2">值单位是「分」，页面显示是「元」</div>' +
+        '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>侧</th><th>类型 / 单位</th><th>换算</th></tr></thead><tbody>' +
+        '<tr><td>Redis</td><td>整数<b>分</b>（<span class="mono">DECRBY/INCRBY</span> 只吃整数）</td>' +
+        '<td class="mono">yuan.movePointRight(2).longValue()</td></tr>' +
+        '<tr><td>MySQL ad.daily_budget</td><td><span class="mono">DECIMAL(12,2)</span> <b>元</b></td><td>入库不变</td></tr>' +
+        '<tr><td>MySQL billing_event.pay_price</td><td><span class="mono">DECIMAL(12,4)</span> <b>元</b></td><td>对账时 /100 比对</td></tr>' +
+        '<tr><td>本表 remain / spent 列</td><td><b>元</b>（已 /100）</td><td class="mono">spent分值 / 100</td></tr>' +
+        '</tbody></table></div>' +
+        '<div class="rt-alert warn mt-2"><span>⚠</span><div>不做 <span class="mono">/100</span> 就把 Redis 原值当元显示，' +
+        '数字会<b>放大 100 倍</b>；用 <span class="mono">double</span> 累加则有浮点误差 ⇒ 代码刻意用「分」整数规避（注释：金额统一以「分」为单位存进 Redis，避免 double 的浮点误差）。' +
+        '对账口径第 2 条正是靠这个换算成立的。' + RT.ev('MOCK.RECON.rules[1] · FR-C2') + '</div></div></div>' +
+      '</div>');
+  }
+  function keybox(tpl, desc, sample) {
+    return '<div class="border border-[#d9deee] rounded-lg p-3" style="background:#fbfcff">' +
+      '<div class="mono text-[13.5px] font-bold" style="color:#1a4fd6">' + RT.esc(tpl) + '</div>' +
+      '<div class="rt-hint mt-1">' + desc + '</div>' +
+      '<div class="mt-1.5 mono text-[11.5px]" style="color:#7b85a8">示例 <span class="rt-chip">' + RT.esc(sample) + '</span></div></div>';
+  }
+
+  /* ===================== Lua 原文 + 原子性 ===================== */
+  function luaCard() {
+    const lines = MOCK.BUDGET.lua;
+    return RT.card(
+      '扣减脚本原文 · <span class="mono text-[13px]">BudgetService.DEDUCT_LUA</span>',
+      RT.tag('done', '已在主链路生效') + RT.ev('DEDUCT_LUA:51-65 · deduct():120-126 · FR-C1'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-2">脚本原文（逐行照抄 MOCK.BUDGET.lua，未改写）</div>' +
+        '<pre class="rt-pre">' + RT.esc(lines.join('\n')) + '</pre>' +
+        '<div class="rt-hint mt-2">调用形态：<span class="mono">KEYS[1]=budget:{adId}:{date}</span> · ' +
+        '<span class="mono">KEYS[2]=spent:{adId}:{date}</span> · <span class="mono">ARGV[1]=本次扣减额(分)</span> · ' +
+        '<span class="mono">ARGV[2]=日预算(分)，key 缺失时播种</span> ⇒ 返回 <span class="mono">1</span> 扣减成功 / <span class="mono">0</span> 余额不足（含播种后仍不足）。' +
+        RT.ev('BudgetService:45-49 注释') + '</div></div>' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-2">为什么不会超扣</div>' +
+        '<div class="space-y-2">' +
+        note('info', 'Redis 单线程执行 Lua', '整个脚本在 Redis 主线程内<b>连续执行、不被其他命令打断</b>。' +
+          '「读余额 → 比较 → 扣减 → 记消耗」四步之间<b>不存在其他客户端插入的窗口</b> ⇒ 并发请求不会都读到旧余额、都通过校验，' +
+          '<b>超扣窗口被彻底消除</b>，余额也不可能为负（<span class="mono">if remain &lt; amt then return 0</span>）。' +
+          RT.ev('§9.3 一致性表「预算扣减 = 强（原子）」 · BudgetService:104-119 javadoc')) +
+        note('done', '双 key 同脚本内变更', '<span class="mono">DECRBY budget</span> 与 <span class="mono">INCRBY spent</span> 在同一脚本内完成 ⇒ 不会出现' +
+          '「余额扣了、消耗没加」的半态，这是 P8 对账 <span class="mono">spent/100 = SUM(pay_price)</span> 成立的前提。' + RT.ev('DEDUCT_LUA:63-64 · FR-C1')) +
+        note('warn', '惰性播种只在 key 缺失时发生', '<span class="mono">if not bal then bal = ARGV[2]; SET; SET spent 0</span>：只在首次访问当天创建。' +
+          '检索阶段另有 pipeline <span class="mono">SETNX</span> 预热（<b>只播种不覆盖</b>，绝不冲掉当日已消耗），预热失败只 warn，计费时靠这段 Lua 兜底。' + RT.ev('FR-C3 / FR-C4 · warmBudgets():141-162')) +
+        note('err', '扣减额口径 = payPrice 而非 bid', '扣的是<b>二价成交价</b>。若误按 <span class="mono">bid</span> 扣，广告主会被多收（一价 vs 二价的差额）。' +
+          '另需注意 <span class="mono">amt</span> 由 <span class="mono">toCents(amount)</span> 换算，' + '<span class="mono">DECIMAL(12,4)</span> 的元转分后是<b>向上取整还是四舍五入</b>取决于 <span class="mono">longValue()</span>（截断），' +
+          '0.00005 元级尾数会被丢掉 —— 属可接受的分级精度。' + RT.ev('FR-C5 · BidService:215-216 · toCents():165')) +
+        '</div></div>' +
+      '</div>');
+  }
+  function note(tone, title, body) {
+    return '<div class="rt-alert ' + tone + '"><span>' + (tone === 'err' ? '⚠' : tone === 'warn' ? '◐' : tone === 'done' ? '✓' : 'ⓘ') + '</span>' +
+      '<div><b>' + RT.esc(title) + '</b>：' + body + '</div></div>';
+  }
+
+  /* ===================== status=3 死结 ===================== */
+  function deadCard() {
+    const dead = MOCK.BUDGET.rows.filter(r => r.status === 3);
+    return RT.card(
+      '<span class="mono text-[13px]">status=3</span> 已耗尽广告的恢复死结',
+      RT.tag('partial', '改状态不足以恢复') + RT.ev('FR-A14 · AdAdminService:141-146 · §6.2 P2 行 517'),
+      '<div class="grid lg:grid-cols-[1.1fr_1fr] gap-4">' +
+        '<div class="min-w-0"><div class="rt-alert err mb-3"><span>⚠</span><div><b>结论先行</b>：' +
+        '<span class="mono">UPDATE ad SET status=1</span> 是<b>允许</b>的（AdMapper 的 SQL 没有 <span class="mono">status IN (1,2)</span> 过滤，' +
+        '3→1 能写进去），但<b>投放不会恢复</b>。根因不在 MySQL 而在 Redis：' +
+        '<span class="mono">spent:{adId}:' + RT.esc(DATE) + '</span> 的计数仍是满的、<span class="mono">budget:</span> 仍是 0 ⇒ ' +
+        '下一次竞价扣减照样返回 0 ⇒ 广告被<b>立刻重新标回 3</b>。这就是「死结」：状态改了又被打回，看起来像功能坏了。' +
+        '</div></div>' +
+        '<div class="rt-scroll-x"><table class="rt-tbl"><thead><tr><th>adId</th><th class="n">remain（元）</th>' +
+        '<th class="n">spent（元）</th><th class="n">daily_budget（元）</th><th>status</th></tr></thead><tbody>' +
+        dead.map(r => '<tr class="is-dead"><td class="mono">' + RT.esc(r.adId) + '</td><td class="n">' + RT.money(r.remain, 2) +
+          '</td><td class="n">' + RT.money(r.spent, 2) + '</td><td class="n">' + RT.money(r.dailyBudget, 2) + '</td>' +
+          '<td>' + RT.badge('err', '3 已耗尽') + '</td></tr>').join('') +
+        '</tbody></table></div></div>' +
+        '<div class="min-w-0"><div class="text-[12px] font-bold text-[#3c456b] mb-2">恢复的唯一通路（两步都做才算恢复）</div>' +
+        '<ol class="space-y-2">' +
+        step(1, '清 Redis 当日计数', '<span class="mono">UNLINK budget:{adId}:' + RT.esc(DATE) + ' spent:{adId}:' + RT.esc(DATE) + '</span>' +
+          ' —— 删掉后下次 Lua 会按<b>新的</b> daily_budget 惰性播种。<b>这步目前无任何接口</b>，正是 <span class="mono">POST /admin/budget/reset</span> 的职责。') +
+        step(2, '把状态改回在投', '<span class="mono">PUT /admin/ad/{id}/status?status=1</span> —— 已实现（FR-A13），' +
+          '但后端<b>刻意不在这个接口里顺手清 Redis</b>，注释原文：「不在这个接口里悄悄做，避免调用方以为改个状态就恢复了」。') +
+        step(3, '（可选）改日预算', '若不打算恢复今日投放，可把 <span class="mono">ad.daily_budget</span> 调大后再重置；' +
+          '注意播种取的是<b>当前</b> daily_budget 值，key 已存在时<b>不会</b>被新预算覆盖 ⇒ 必须走第 1 步删除。') +
+        '</ol>' +
+        '<div class="rt-hint mt-2">跨天会自动「解开」吗？会 —— 新的一天是全新 key（<span class="mono">budget:{adId}:{新日期}</span>）。' +
+        '但<b>没有任何代码把 status 从 3 改回 1</b>，所以跨过 0 点它依然是 3、依然不参与候选检索（<span class="mono">WHERE a.status=1</span>）。' +
+        '这是待产品拍板的 Q3。' + RT.ev('§11.2 Q3 · FR-C6') + '</div></div>' +
+      '</div>');
+  }
+  function step(n, t, d) {
+    return '<li class="flex gap-3 items-start border border-[#d9deee] rounded-lg p-3" style="background:#fbfcff">' +
+      '<span class="w-6 h-6 rounded-md flex-none flex items-center justify-center text-white text-[12px] font-bold" style="background:#26327a">' + n + '</span>' +
+      '<div><div class="font-bold text-[13px]">' + RT.esc(t) + '</div><div class="rt-hint mt-1">' + d + '</div></div></li>';
+  }
+
+  /* ===================== 预热 / TTL / 清理 ===================== */
+  function warmCard() {
+    const ttl = MOCK.SYSTEM.config.find(c => c.k === 'rtb.budget.key-ttl-seconds');
+    const cron = MOCK.SYSTEM.config.find(c => c.k === 'rtb.budget.cleanup.cron');
+    const ret = MOCK.SYSTEM.config.find(c => c.k === 'rtb.budget.cleanup.retention-days');
+    const redis = MOCK.SYSTEM.middleware.find(m => m.c === 'rtb2-redis');
+    return RT.card('播种、TTL 与 key 清理（为什么必须留 TTL）',
+      RT.tag('done', '链路已实现') + RT.ev('FR-C4 / FR-C12 · BudgetKeyCleaner:37-119'),
+      '<div class="rt-flow mb-3">' +
+        flow('① 检索返回候选', 'findCandidates 拿到 ≤N 条 matched 后、计费之前') +
+        fa() + flow('② pipeline SETNX', '一次往返批量播种 budget:{ad}:{date}=日预算分') +
+        fa() + flow('③ 带 TTL ' + RT.esc(ttl ? ttl.v : '172800') + 's', '只播种不覆盖，失败仅 warn') +
+        fa() + flow('④ 计费 Lua 扣减', 'key 缺失则由 Lua 惰性兜底播种') +
+        fa() + flow('⑤ 01:00 SCAN 清理', '保留今天+昨天，UNLINK 每 500 个一批') +
+      '</div>' +
+      '<div class="grid md:grid-cols-3 gap-3">' +
+        mini('keyTtlSeconds', ttl ? ttl.v + ' 秒（2 天）' : '—', 'rtb.budget.key-ttl-seconds · 被动过期', 'done') +
+        mini('保留窗口', ret ? ret.v + ' 天（今天 + 昨天）' : '—', 'rtb.budget.cleanup.retention-days', 'done') +
+        mini('清理表达式', cron ? cron.v : '—', 'rtb.budget.cleanup.cron · 每天 01:00', 'done') +
+      '</div>' +
+      '<div class="rt-alert err mt-3"><span>⚠</span><div><b>为什么这是硬约束而不是洁癖</b>：' +
+      'Redis 配的是 <span class="mono">maxmemory 512mb + maxmemory-policy noeviction</span>（' + RT.esc(redis ? redis.key : '') + '），' +
+      '<b>内存满即写入被拒</b>，不会淘汰旧 key。若没有 TTL + 定时清理，预算 key 会一直堆积把内存吃满，' +
+      '后果是<b>整条计费链路写不进 Redis</b>（扣减失败 ⇒ 大面积兜底）。清理失败仅 warn、格式不合法 key 跳过，不影响其他调度任务。' +
+      RT.ev('FR-C12 · FR-I5 · docker-compose Redis 参数') + '</div></div>');
+  }
+  function flow(t, d) {
+    return '<div class="rt-flow-node"><div class="t">' + t + '</div><div class="d">' + d + '</div></div>';
+  }
+  function fa() { return '<div class="rt-flow-arrow">→</div>'; }
+  function mini(t, v, s, tone) {
+    return '<div class="rt-card p-3" style="box-shadow:none"><div class="text-[11px] text-[#66709a]">' + RT.esc(t) + '</div>' +
+      '<div class="num text-[17px] font-bold">' + RT.esc(v) + '</div>' +
+      '<div class="mt-1">' + RT.ev(s) + '</div></div>';
+  }
+
+  /* ===================== 契约卡 ===================== */
+  function contractCard() {
+    return RT.card('接口契约（两个都需新增）',
+      RT.tag('new') + RT.ev('§7 第 15 / 16 行 · §10.3-2 / §10.3-4 复杂度低'),
+      '<div class="grid lg:grid-cols-2 gap-4">' +
+        '<div><div class="mb-2">' + RT.api('GET', '/admin/balance') + ' ' + RT.badge('new', '预算余额查询') + '</div>' +
+        '<div class="rt-hint mb-2"><span class="mono">BudgetService.getBalance(adId, dailyBudget)</span> <b>已存在</b>但' +
+        '<b>全项目无调用方、无 HTTP 出口</b>（grep 全 main 无引用）⇒ 补一个 Controller 即可，成本最低的新接口。' +
+        '建议同时提供<b>批量</b>形态（<span class="mono">?adId=1,2,3</span> 或 <span class="mono">POST {adIds:[…]}</span>），' +
+        '否则看板每行一次请求 = N 次 RTT。' + RT.ev('FR-C9 · §10.3-2') + '</div>' +
+        RT.json({ code: 0, msg: 'ok', data: {
+          adId: 12, date: DATE, budget: cents(MOCK.BUDGET.rows[0].remain), spent: cents(MOCK.BUDGET.rows[0].spent),
+          remain: cents(MOCK.BUDGET.rows[0].remain), ttlSeconds: 172800, seeded: true
+        } }) +
+        '<div class="rt-hint mt-1">出参建议<b>保持「分」整数</b>（与 Redis 同单位），由前端 /100 显示；' +
+        '并额外给出 <span class="mono">seeded:false</span> 表达「key 不存在 = 未播种」，避免前端把「从未竞价」误读成「预算 0 元」。</div></div>' +
+        '<div><div class="mb-2">' + RT.api('POST', '/admin/budget/reset') + ' ' + RT.badge('new', '重置当日预算') + '</div>' +
+        '<div class="rt-hint mb-2">AdAdminService:141-146 的注释明确指出「真正的恢复要先重置预算（清掉当日 spent 计数），那是预算管理接口的职责」，' +
+        '而<b>这个接口不存在</b>。建议动作 = <span class="mono">UNLINK</span> 当日两个 key（异步回收、不阻塞主线程），' +
+        '<b>不要</b>直接 SET 新预算值（会与 Lua 播种语义打架）。' + RT.ev('FR-C10 · §10.3-4') + '</div>' +
+        RT.json({ request: { adId: 12, alsoRestoreStatus: true }, response: {
+          code: 0, msg: 'ok', data: { adId: 12, cleared: ['budget:12:' + DATE, 'spent:12:' + DATE], statusRestored: 1 }
+        } }) +
+        '<div class="rt-hint mt-1">§7 第 16 行登记的最小出参是 <span class="mono">{adId, cleared}</span>；' +
+        '<b>statusRestored 是否属于本接口职责需拍板（Q3）</b>：拆成两步更安全，合并成一个按钮对用户更友好。</div></div>' +
+      '</div>');
+  }
+
+  /* ===================== 重置弹窗 ===================== */
+  function resetModal(adId) {
+    const r = MOCK.BUDGET.rows.find(x => String(x.adId) === String(adId)) || {};
+    RT.modal(
+      '重置当日预算 · <span class="mono text-[13px]">POST /admin/budget/reset</span>',
+      '<div class="rt-alert err mb-3"><span>⚠️</span><div><b>需新增接口</b>：该动作在需求文档 §7 中标为【建议新增】，' +
+      '<b>后端当前没有任何 HTTP 接口能清 Redis 预算 key</b>。点击「确认重置」不会发出请求，这里只给出<b>期望的请求 / 响应契约</b>供后端评审。' +
+      ' ' + RT.ev('FR-C10 · §7 第 16 行 · AdAdminService:141-146') + '</div></div>' +
+      '<div class="rt-kv mb-3"><dt>目标广告</dt><dd><span class="mono">' + RT.esc(r.adId) + '</span></dd>' +
+      '<dt>当日</dt><dd><span class="mono">' + RT.esc(DATE) + '</span>（服务器时区 Asia/Shanghai 切日）</dd>' +
+      '<dt>当前 status</dt><dd>' + (r.status === 3 ? RT.badge('err', '3 已耗尽') + ' <span class="rt-hint">必须配合本接口才能恢复投放</span>' : RT.badge('done', String(r.status) + ' ' + ((STATUS[r.status] || {}).label || ''))) + '</dd>' +
+      '<dt>当前 remain / spent</dt><dd>' + RT.money(r.remain, 2) + ' / ' + RT.money(r.spent, 2) + ' 元（分值 ' +
+      RT.esc(cents(r.remain)) + ' / ' + RT.esc(cents(r.spent)) + '）</dd>' +
+      '<dt>将被删除的 key</dt><dd><span class="mono">' + RT.esc(r.budgetKey) + '</span> · <span class="mono">' + RT.esc(r.spentKey) + '</span></dd></div>' +
+      '<div class="grid md:grid-cols-2 gap-3">' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-1">预期请求</div>' + RT.json({ method: 'POST', path: '/admin/budget/reset', body: { adId: Number(r.adId), alsoRestoreStatus: true } }) + '</div>' +
+        '<div><div class="text-[12px] font-bold text-[#3c456b] mb-1">预期响应（成功）</div>' + RT.json({ code: 0, msg: 'ok',
+          data: { adId: Number(r.adId), cleared: [r.budgetKey, r.spentKey], statusRestored: r.status === 3 ? 1 : null } }) + '</div>' +
+      '</div>' +
+      '<div class="rt-alert warn mt-3"><span>⚠</span><div><b>风险提示（原型必须讲清）</b>：' +
+      '① 删除 key 后，下一次 Lua 会按<b>当前</b> <span class="mono">ad.daily_budget</span> 重新播种 ⇒ 若广告主刚被改过预算，会立刻生效；' +
+      '② 当日历史消耗账（<span class="mono">billing_event</span> / <span class="mono">bid_stat_hourly</span>）<b>不会</b>回滚，' +
+      '重置只清 Redis 计数器 ⇒ 重置后 <span class="mono">spent/100 = SUM(pay_price)</span> 的对账等式<b>当天会失效</b>，' +
+      '需按「重置时刻」分段对账，否则财务侧会看到假差异。' + RT.ev('P8 对账口径规则 2 · FR-H4 / FR-H6') + '</div></div>' +
+      '<div class="rt-hint mt-2">失败形态：接口不存在 ⇒ 404；参数非法 ⇒ <span class="mono">code=400 msg="缺少必要参数 adId"</span>；' +
+      'Redis 不可达 ⇒ <span class="mono">code=500 msg="服务内部错误"</span>（细节只进日志）。' + RT.ev('§7 错误码字典 · GlobalExceptionHandler:65-91') + '</div>',
+      '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
+      '<button class="rt-btn danger" onclick="RT.closeModal();(RT.toast||function(m){window.alert(m)})(\'原型未连后端：POST /admin/budget/reset 是【建议新增】接口，本次不发起真实请求。\',\'warn\')">确认重置（演示）</button>'
+    );
+  }
+
+  function luaModal(adId) {
+    const r = MOCK.BUDGET.rows.find(x => String(x.adId) === String(adId)) || {};
+    const pay = (MOCK.BILLING.find(b => String(b.adId) === String(adId)) || {}).payPrice;
+    const amt = pay == null ? 100 : cents(pay);
+    const bal = cents(r.remain);
+    const ok = bal != null && bal >= amt;
+    RT.modal('Lua 扣减推演 · <span class="mono text-[13px]">deduct(' + RT.esc(adId) + ')</span>',
+      '<div class="text-[12px] font-bold text-[#3c456b] mb-2">脚本原文' + RT.ev('MOCK.BUDGET.lua · DEDUCT_LUA:51-65') + '</div>' +
+      '<pre class="rt-pre mb-3">' + RT.esc(MOCK.BUDGET.lua.join('\n')) + '</pre>' +
+      '<div class="text-[12px] font-bold text-[#3c456b] mb-2">本次入参（取本页 mock 现值推演）</div>' +
+      RT.json({ KEYS: [r.budgetKey, r.spentKey], ARGV: [String(amt), String(cents(r.dailyBudget))],
+        注: 'ARGV[1]=扣减额(分)，取 billing_event.pay_price 元 × 100；ARGV[2]=日预算(分)，仅在 key 缺失时用于播种' }) +
+      '<div class="mt-3 rt-alert ' + (ok ? 'done' : 'err') + '"><span>' + (ok ? '✓' : '✗') + '</span><div>' +
+      '推演：<span class="mono">bal=' + RT.esc(bal) + '</span> 分，<span class="mono">amt=' + RT.esc(amt) + '</span> 分 ⇒ ' +
+      (ok ? '余额充足，<span class="mono">DECRBY budget</span> 后剩 ' + RT.esc(bal - amt) + ' 分，<span class="mono">INCRBY spent</span> 后 ' +
+        RT.esc(cents(r.spent) + amt) + ' 分，<b>返回 1</b>（本广告胜出并计费）。'
+        : '余额不足，<b>返回 0</b> ⇒ BidService 跳过该候选继续 fall-through（下一个高价者接位）；' +
+          '若全部候选都返回 0 ⇒ 走兜底并把该 adId 投 ExhaustedBuffer，后台 <span class="mono">UPDATE ad SET status=3</span>。') +
+      '</div></div>' +
+      '<div class="rt-hint mt-2">§6.2 P7 的「查看该广告 Lua 扣减结果」就是这段推演；真实实现需要一个' +
+      '<b>只读 EVAL 试算</b>接口（当前不存在，且 EVAL 会写 ⇒ 不得直接对生产 Redis 跑）。' + RT.ev('本页面自测结论 · 已登记给 lead') + '</div>',
+      '<button class="rt-btn primary" onclick="RT.closeModal()">关闭</button>');
+  }
+
+  /* ===================== 缺口卡 ===================== */
+  function gapCard() {
+    const gaps = [
+      { t: '无余额查询出口', d: 'getBalance() 已实现但无调用方、无 Controller ⇒ 看板一行都取不到数。', ev: 'FR-C9 · §10.3-2（复杂度低）', tag: 'new' },
+      { t: '无预算重置接口', d: 'status=3 的死结因此打不开（FR-A14）；运维只能手进 redis-cli UNLINK。', ev: 'FR-C10 · Q3 · §10.3-4', tag: 'new' },
+      { t: '预算只在广告级', d: '挂 ad.daily_budget，<b>不是广告主级</b>；真实系统是「广告主 + 广告」两级 ⇒ 同广告主多条广告之间无法互相腾挪预算。', ev: 'FR-C11 · all-schema.sql:53', tag: 'partial' },
+      { t: '耗尽不会自动恢复', d: '只被标 3，无任何代码把 3 改回 1；跨天 spent 换新 key 但状态仍是 3。', ev: 'Q3 · FR-C6', tag: 'new' },
+      { t: '标 3 的数据可丢', d: 'ExhaustedBuffer 队列满直接丢、批量 UPDATE 失败也不重试 ⇒ 丢了下一次请求再判一次余额，<b>自愈</b>而非补偿。', ev: 'FR-C7 / FR-C8 · BidService:244-251', tag: 'partial' },
+      { t: 'Redis 无持久化', d: 'appendonly no + save "" ⇒ 进程重启当日预算与消耗计数全清，靠 Lua 惰性重新播种成 daily_budget（等于当天已花的钱凭空回到未花状态）。', ev: '§9.2 · docker-compose rtb2-redis', tag: 'partial' }
+    ];
+    return RT.card('预算链路的实现缺口与可靠性边界',
+      RT.badge('muted', '全部来自需求文档结论') + RT.ev('requirements §5.3 模块 C · §9.2 / §9.3'),
+      '<div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">' + gaps.map(g =>
+        '<div class="border border-[#d9deee] rounded-xl p-3.5" style="background:#fbfcff">' +
+        '<div class="flex items-center gap-2 mb-1.5">' + RT.tag(g.tag) + '<span class="font-bold text-[13.5px]">' + RT.esc(g.t) + '</span></div>' +
+        '<div class="rt-hint">' + g.d + '</div><div class="mt-2">' + RT.ev(g.ev) + '</div></div>').join('') + '</div>');
+  }
+
+  /* ===================== 渲染 & 绑定 ===================== */
+  function render() {
+    document.getElementById('state-banner').innerHTML = RT.stateBanner();
+    document.getElementById('page').innerHTML =
+      contractCard() + tableCard() + keyCard() + luaCard() + deadCard() + warmCard() + gapCard();
+    bind();
+  }
+  function bind() {
+    document.querySelectorAll('[data-reset]').forEach(b => { b.onclick = () => resetModal(b.dataset.reset); });
+    document.querySelectorAll('[data-lua]').forEach(b => { b.onclick = () => luaModal(b.dataset.lua); });
+  }
+
+  const st = document.createElement('style');
+  st.textContent =
+    '#rt-budget{min-width:1620px;table-layout:auto}' +
+    '#rt-budget th,#rt-budget td{white-space:nowrap}' +
+    '#rt-budget td.wrap{white-space:normal;min-width:150px;max-width:230px}' +
+    '#rt-budget tr.is-dead{background:#fdecea}#rt-budget tr.is-dead:hover{background:#fbe0dd}';
+  document.head.appendChild(st);
+
+  RT.boot({
+    title: '预算与余额',
+    crumb: [{ label: '投放管理', href: 'ads.html' }, { label: '预算与余额' }],
+    subtitle: 'P7 · Redis budget:/spent: 双 key 看板 + 扣减原子性 + status=3 恢复通路',
+    state: 'new',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'new'],
+    src: 'docs/requirements-v1-dev.md §6.2 P7 · §5.3 模块 C · 附录 B P7',
+    onState: function () { render(); }
+  });
+
+  document.getElementById('static-alert').innerHTML =
+    '<div class="rt-alert err"><span>⚠️</span><div><b>需新增接口</b>：本页两个动作 ' +
+    RT.api('GET', '/admin/balance') + ' 与 ' + RT.api('POST', '/admin/budget/reset') +
+    ' 在需求文档 §7 中均为【建议新增】。<span class="mono">BudgetService.getBalance()</span> 虽已实现但<b>无任何调用方、无 HTTP 出口</b>；' +
+    '<b>预算重置接口完全不存在</b> ⇒ 这也是 <span class="mono">status=3</span> 无法恢复的根因（FR-A14）。' +
+    '本页数据是<b>演示用 mock</b>，不连 Redis、不发请求。若暂无新接口，§6.2 允许退化为 ' +
+    '<span class="mono">GET /admin/ad/{id}</span> 的 <span class="mono">dailyBudget</span> + mock 已消耗。' +
+    ' ' + RT.ev('§7 第 15/16 行 · FR-C9 / FR-C10 · §10.3-2 / §10.3-4') + '</div></div>';
+})();
+</script>
+</body></html>

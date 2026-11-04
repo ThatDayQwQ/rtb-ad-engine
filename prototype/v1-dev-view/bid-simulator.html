@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>竞价模拟台 · RTB 实时竞价引擎原型</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/app.css">
+</head>
+<body class="min-h-screen">
+<div class="flex">
+  <aside id="side" class="rt-side w-[248px] flex-none h-screen sticky top-0 hidden lg:block"></aside>
+  <div class="flex-1 min-w-0">
+    <header id="topbar" class="rt-top sticky top-0 z-40 px-6 py-3 flex items-center justify-between gap-4"></header>
+    <main class="px-6 py-5 max-w-[1400px]">
+      <div id="legend" class="rt-card mb-5"></div>
+      <div id="state-banner"></div>
+      <div id="body"></div>
+    </main>
+    <div id="foot" class="px-6"></div>
+  </div>
+</div>
+<script src="mock-data.js"></script>
+<script>
+(function () {
+  const M = window.MOCK;
+  const SC = M.BID_SCENARIOS;
+
+  RT.boot({
+    title: '竞价模拟台',
+    crumb: [{ label: '演示主链路' }, { label: '竞价模拟' }],
+    subtitle: 'P1 · 唯一接口 POST /bid（【已实现】，无需后端补口）',
+    state: 'done',
+    states: ['normal', 'loading', 'empty', 'error', 'perm', 'partial', 'new'],
+    src: 'docs/requirements-v1-dev.md §4.1 / §6.2 P1 / 附录 C'
+  });
+
+  /* 当前选中的场景与表单值 */
+  let cur = SC[0];
+  let form = Object.assign({ ageBucket: '', interests: '' }, cur.req);
+  let fired = null;          // 已发起的请求结果
+  const burst = { n: 20, running: false, rows: [] };
+
+  RT.onState(function (k) {
+    const b = document.getElementById('body');
+    if (k === 'loading') { b.innerHTML = reqCard() + loadingResp(); return; }
+    if (k === 'empty')   { b.innerHTML = reqCard() + emptyResp();  return; }
+    if (k === 'error')   { b.innerHTML = reqCard() + errorResp();  return; }
+    if (k === 'perm')    { b.innerHTML = permResp() + reqCard() + respCard(SC[0], null); return; }
+    if (k === 'partial') { b.innerHTML = notePartial() + reqCard() + respCard(cur, fired); after(); return; }
+    if (k === 'new')     { b.innerHTML = noteNew()    + reqCard() + respCard(cur, fired); after(); return; }
+    b.innerHTML = cheatCard() + reqCard() + respCard(cur, fired) + burstCard() + exitsCard();
+    after();
+  });
+
+  function after() { bindForm(); bindScenario(); bindActions(); renderCheat(); if (fired) renderResp(); }
+
+  /* ================= 参数速查卡（附录 C 实测） ================= */
+  function cheatCard() {
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd">
+        <h2 class="rt-sec-title">演示参数速查 · seed-demo 可达组合</h2>
+        ${RT.tag('partial', '数据所致')}
+        <span class="flex-1"></span>
+        ${RT.ev('requirements 附录 C · 由 docs/verify_seed_demo_distribution.py 实测复现')}
+      </div>
+      <div class="rt-card-bd">
+        <div class="rt-alert warn mb-4"><span>⚠</span><div>
+          灌 <code class="mono">sql/seed-demo.sql</code>（200 条）时，每个 <b>(region, ageBucket, gender)</b> 三元组内 5 条候选的
+          <code class="mono">category_code</code> 只有<b>唯一</b>一个取值 ⇒ 类目填错即空候选走兜底。
+          实测 <b>${M.SEED.cheatSheet.length * M.SEED.CAT.length}</b> 种「三元组 × 类目」输入中
+          <b>${M.SEED.cheatSheet.length * (M.SEED.CAT.length - 1)}</b> 种候选为 0（87.5%）。
+          选下方任一行可自动回填表单。
+        </div></div>
+        <div class="rt-scroll-x">
+          <table class="rt-tbl">
+            <thead><tr>
+              <th>region</th><th>ageBucket</th><th>gender</th><th class="n">候选数</th>
+              <th>唯一可用 categoryCode</th><th class="n">bid（组内恒定）</th><th class="n">daily_budget</th><th>可达性</th><th></th>
+            </tr></thead>
+            <tbody id="cheat-body"></tbody>
+          </table>
+        </div>
+        <div class="rt-hint mt-3">
+          <b>不可作为表单选项的两行</b>：<code class="mono">31-40</code> / <code class="mono">41-50</code> 是 seed 造出来的取值，
+          而 <code class="mono">TargetingMapper:21-22</code> 的 7 桶（31-35/36-40/41-45/46-50）永不产出它们 ⇒ 恒空候选（§11-2）。
+          <code class="mono">gender=0</code> 译成 <code class="mono">unknown</code>，seed 命中 <b>0 条</b> ⇒ 表单禁止默认 0。
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function renderCheat() {
+    const tb = document.getElementById('cheat-body'); if (!tb) return;
+    tb.innerHTML = M.SEED.cheatSheet
+      .filter(function (g) { return g.reachable; })
+      .map(function (g) {
+        return `<tr>
+          <td class="mono">${g.region}</td>
+          <td class="mono">${g.ageBucket}</td>
+          <td>${g.genderCode} <span class="rt-chip">${g.gender}</span></td>
+          <td class="n num">${g.cnt}</td>
+          <td class="mono font-semibold" style="color:#1a4fd6">${g.category}</td>
+          <td class="n">${RT.money(g.bid)}</td>
+          <td class="n">${RT.money(g.dailyBudget, 2)}</td>
+          <td>${g.degenerate ? RT.badge('partial', '二价折扣=0') : RT.badge('done', '折扣可见')}</td>
+          <td><button class="rt-btn sm" data-cheat="${g.region}|${g.ageBucket}|${g.genderCode}|${g.category}">用这组</button></td>
+        </tr>`;
+      }).join('');
+    tb.querySelectorAll('[data-cheat]').forEach(function (btn) {
+      btn.onclick = function () {
+        const p = btn.dataset.cheat.split('|');
+        form = { slotCode: 'slot-01', region: p[0], ageBucket: p[1], age: null, gender: +p[2], categoryCode: p[3], interests: '' };
+        cur = SC[0]; fired = null;
+        RT.applyState('normal');
+        syncFormUI();
+        window.scrollTo({ top: document.getElementById('req-card').offsetTop - 80, behavior: 'smooth' });
+      };
+    });
+  }
+
+  /* ================= 请求表单 ================= */
+  function reqCard() {
+    return `<section class="rt-card mb-5" id="req-card">
+      <div class="rt-card-hd">
+        <h2 class="rt-sec-title">① 竞价请求</h2>
+        ${RT.api('POST', '/bid')} ${RT.tag('done')}
+        <span class="flex-1"></span>
+        ${RT.ev('BidController:28-37 · BidRequest:14-44')}
+      </div>
+      <div class="rt-card-bd">
+        <div class="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
+          ${field('slotCode', '广告位编码', '<input class="rt-input" id="f-slotCode" placeholder="slot-01">',
+            '<span class="rt-req">*</span> @NotBlank · 仅透传落库，无广告位建模（FR-B15）')}
+          ${field('region', '地域编码', '<input class="rt-input mono" id="f-region" placeholder="110000">',
+            '<span class="rt-req">*</span> @NotBlank · 对应 dim_type=1')}
+          ${field('age', '年龄（数字）', '<input class="rt-input mono" id="f-age" type="number" min="0" max="120" placeholder="28">',
+            '0~120 · 服务端换算成年龄段')}
+          ${field('ageBucket', '年龄段（显式）', '<select class="rt-select" id="f-ageBucket"><option value="">— 由 age 换算 —</option>' +
+            M.ENUMS.ageBuckets.map(function (b) { return `<option>${b}</option>`; }).join('') + '</select>',
+            '非空时<b>优先于 age</b>（TargetingMapper:56）')}
+          ${field('gender', '性别', '<select class="rt-select" id="f-gender">' +
+            M.ENUMS.genderMap.map(function (g) { return `<option value="${g.code}">${g.code} · ${g.label} → ${g.dim}</option>`; }).join('') + '</select>',
+            '其余值一律归 unknown；seed 下 <b>0 命中 0 条</b>')}
+          ${field('categoryCode', '类目（参与过滤）', '<select class="rt-select mono" id="f-categoryCode"><option value="">— 不过滤 —</option>' +
+            M.SEED.CAT.map(function (c) { return `<option>${c}</option>`; }).join('') + '</select>',
+            '<b>与三元组一一绑定</b>，填错即空候选（§11-2b）')}
+          ${field('interests', '兴趣标签', '<input class="rt-input" id="f-interests" placeholder="数码科技,游戏">',
+            '⚠ <b>检索不使用此字段</b>，仅落库（FR-B13）')}
+          <div class="flex flex-col"><label>场景（mock 响应）</label>
+            <select class="rt-select" id="f-scenario">
+              ${SC.map(function (s, i) { return `<option value="${i}">${i + 1}. ${RT.esc(s.label)}</option>`; }).join('')}
+            </select>
+            <div class="rt-hint mt-1.5">覆盖 §4.6 的 7 个失败出口</div>
+          </div>
+        </div>
+        <div class="mt-4 flex items-center gap-3 flex-wrap">
+          <button class="rt-btn primary" id="btn-fire">⚡ 发起竞价</button>
+          <button class="rt-btn" id="btn-curl">复制 curl</button>
+          <button class="rt-btn" id="btn-reset">重置为 README 示例</button>
+          <span class="rt-hint">加载兜底阈值建议 <b>1500ms</b>（&gt; 链路 1000ms deadline）</span>
+        </div>
+        <div id="translate" class="mt-4 grid md:grid-cols-3 gap-3"></div>
+        <div id="form-err" class="mt-3"></div>
+      </div>
+    </section>`;
+  }
+  function field(id, label, input, hint) {
+    return `<div class="rt-field"><label>${label}</label>${input}<div class="rt-hint mt-1.5">${hint}</div></div>`;
+  }
+
+  function bindForm() {
+    const map = { 'f-slotCode': 'slotCode', 'f-region': 'region', 'f-age': 'age', 'f-ageBucket': 'ageBucket',
+                  'f-gender': 'gender', 'f-categoryCode': 'categoryCode', 'f-interests': 'interests' };
+    Object.keys(map).forEach(function (id) {
+      const el = document.getElementById(id); if (!el) return;
+      el.oninput = el.onchange = function () {
+        const v = el.value.trim();
+        form[map[id]] = (map[id] === 'age' || map[id] === 'gender') ? (v === '' ? null : +v) : v;
+        syncFormUI();
+      };
+    });
+    syncFormUI();
+  }
+
+  function syncFormUI() {
+    const set = function (id, v) { const el = document.getElementById(id); if (el && v !== undefined) el.value = v == null ? '' : v; };
+    set('f-slotCode', form.slotCode); set('f-region', form.region); set('f-age', form.age);
+    set('f-ageBucket', form.ageBucket); set('f-gender', form.gender);
+    set('f-categoryCode', form.categoryCode); set('f-interests', form.interests);
+    set('f-scenario', SC.indexOf(cur));
+
+    /* 实时翻译预览（口径来自 TargetingMapper，非前端逻辑） */
+    const t = document.getElementById('translate');
+    if (!t) return;
+    const bucket = form.ageBucket || ageBucketOf(form.age);
+    const sex = M.ENUMS.genderMap.filter(function (g) { return g.code === form.gender; })[0];
+    const cheat = M.SEED.cheatSheet.filter(function (g) {
+      return g.region === form.region && g.ageBucket === bucket && g.genderCode === form.gender;
+    })[0];
+    t.innerHTML =
+      `<div class="rounded-lg border border-[#e4e8f2] p-3 text-[12.5px]">
+        <div class="text-[#66709a] font-semibold mb-1">age / ageBucket → 年龄段</div>
+        <div class="mono text-[14px] font-bold">${
+          form.ageBucket ? RT.esc(form.ageBucket) + ' <span class="text-[11px] font-normal" style="color:#9a6400">（显式 ageBucket 优先）</span>'
+          : (form.age == null ? '<span class="rt-na">未传 → 该维度不参与过滤（JOIN 被拼掉）</span>'
+                              : RT.esc(form.age) + ' → ' + RT.esc(bucket))
+        }</div>
+        <div class="rt-hint mt-1">${RT.esc('TargetingMapper:27-37')} · 越界归最近桶</div>
+      </div>` +
+      `<div class="rounded-lg border border-[#e4e8f2] p-3 text-[12.5px]">
+        <div class="text-[#66709a] font-semibold mb-1">gender → dim_value</div>
+        <div class="mono text-[14px] font-bold">${sex ? RT.esc(sex.code) + ' → ' + RT.esc(sex.dim) : '<span class="rt-na">—</span>'}</div>
+        <div class="rt-hint mt-1">${RT.esc('TargetingMapper:42-51')} · 其余一律 unknown</div>
+      </div>` +
+      `<div class="rounded-lg border p-3 text-[12.5px]" style="border-color:${cheat ? (cheat.category === form.categoryCode || !form.categoryCode ? '#bfe4d8' : '#f0dcae') : '#f3cdc9'};background:${cheat ? (cheat.category === form.categoryCode || !form.categoryCode ? '#f2fbf8' : '#fffaf0') : '#fffafa'}">
+        <div class="text-[#66709a] font-semibold mb-1">本次请求预判（对照 seed 数据）</div>
+        <div class="font-bold text-[13px]">${predict(cheat)}</div>
+        <div class="rt-hint mt-1">${RT.esc('AdMapper.xml:29-47 · status=1 + 三维 JOIN + 类目过滤')}</div>
+      </div>`;
+  }
+
+  function predict(cheat) {
+    if (!form.region || form.gender == null) return '参数不全，无法预判';
+    if (!cheat) return '该组合在 seed 数据下<b>不可达</b> ⇒ 空候选 → 兜底（priceMode=2）';
+    if (form.categoryCode && form.categoryCode !== cheat.category)
+      return '类目应为 <b>' + cheat.category + '</b>，当前填 ' + form.categoryCode + ' ⇒ 空候选 → 兜底';
+    return '命中 <b>' + cheat.cnt + '</b> 条候选，全部 bid 相同 ⇒ 二价折扣 <b>0.0000</b>';
+  }
+
+  function ageBucketOf(age) {
+    if (age == null) return null;
+    const LOW = [18, 25, 31, 36, 41, 46, 51];
+    const B = M.ENUMS.ageBuckets;
+    for (let i = 0; i < LOW.length; i++) {
+      const hi = [25, 31, 36, 41, 46, 51, Infinity][i];
+      if (age >= LOW[i] && age < hi) return B[i];
+    }
+    return age < 18 ? B[0] : B[6];
+  }
+
+  function bindScenario() {
+    const el = document.getElementById('f-scenario'); if (!el) return;
+    el.onchange = function () {
+      cur = SC[+el.value];
+      form = Object.assign({ ageBucket: '', interests: '' }, cur.req);
+      fired = null;
+      RT.applyState(RT._cur);
+    };
+  }
+
+  function bindActions() {
+    const fire = document.getElementById('btn-fire');
+    if (fire) fire.onclick = function () {
+      const bad = validate();
+      const box = document.getElementById('form-err');
+      if (bad.length) {
+        box.innerHTML = `<div class="rt-alert err"><span>⚠</span><div>
+          <b>HTTP 400 · 入参校验失败</b>（进 Service 之前就被 @Valid 拦下）
+          <div class="mono text-[12px] mt-1.5">{ "code": 400, "msg": "${RT.esc(bad.join('; '))}" }</div>
+          <div class="mt-2 text-[12px]">msg 里含<b>字段名</b>，可直接回填到对应表单项 —— ${RT.esc('GlobalExceptionHandler:50-57 · BidFlowTest:100-120')}</div>
+        </div></div>`;
+        document.querySelectorAll('.rt-input,.rt-select').forEach(function (e) { e.classList.remove('err'); });
+        bad.forEach(function (b) {
+          const f = b.split(' ')[0];
+          const el = document.getElementById('f-' + f); if (el) el.classList.add('err');
+        });
+        fired = null;
+        if (RT._cur === 'normal') renderResp();
+        return;
+      }
+      box.innerHTML = '';
+      RT.applyState('loading');
+      setTimeout(function () {
+        fired = { sc: cur, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) };
+        RT.applyState(cur.key === 'invalid' ? 'error' : 'normal');
+        const el = document.getElementById('f-scenario'); if (el) el.value = SC.indexOf(cur);
+      }, 620);
+    };
+
+    const curl = document.getElementById('btn-curl');
+    if (curl) curl.onclick = function () {
+      const body = JSON.stringify(cleanReq(), null, 2);
+      RT.modal('等价 curl 命令', `<pre class="rt-pre">curl -X POST http://127.0.0.1:8080/bid \\
+  -H "Content-Type: application/json" \\
+  -d '${body.replace(/\n\s*/g, '')}'</pre>
+    <div class="rt-hint mt-3">形态取自 <code class="mono">README.md:91-92</code>。注意 README 示例的
+    <code class="mono">categoryCode=travel</code> 之所以能成功，是因为它恰好是 <code class="mono">110000×25-30×male</code> 的唯一类目（§11-3）。</div>`,
+    `<button class="rt-btn primary" onclick="RT.closeModal()">知道了</button>`);
+    };
+
+    const rs = document.getElementById('btn-reset');
+    if (rs) rs.onclick = function () {
+      form = { slotCode: 'slot-01', region: '110000', age: 28, ageBucket: '', gender: 1, categoryCode: 'travel', interests: '' };
+      cur = SC[0]; fired = null; RT.applyState('normal');
+    };
+  }
+
+  function cleanReq() {
+    const o = {};
+    ['slotCode', 'region', 'age', 'ageBucket', 'gender', 'interests', 'categoryCode'].forEach(function (k) {
+      if (form[k] !== '' && form[k] != null) o[k] = form[k];
+    });
+    return o;
+  }
+
+  function validate() {
+    const e = [];
+    if (!form.slotCode) e.push('slotCode 不能为空');
+    if (!form.region) e.push('region 不能为空');
+    if (form.age != null && (form.age < 0 || form.age > 120)) e.push('age 应在 0~120 之间');
+    if (form.gender != null && [0, 1, 2].indexOf(form.gender) < 0) e.push('gender 只能为 0/1/2');
+    return e;
+  }
+
+  /* ================= 响应区 ================= */
+  function respCard(sc, res) {
+    if (!res) return placeholderResp(sc);
+    if (sc.key === 'invalid') return errorResp();
+    return renderRespHtml(sc);
+  }
+
+  function placeholderResp(sc) {
+    return `<section class="rt-card mb-5" id="resp">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">② 竞价结果</h2>${RT.tag('done')}
+        <span class="flex-1"></span>${RT.ev('ApiResponse 外壳 · data = BidRequest.Result:50-70')}</div>
+      <div class="rt-card-bd"><div class="rt-empty"><div class="ic">◇</div>
+        <div class="mt-2 text-[14px] font-semibold text-[#4a5378]">尚未发起竞价</div>
+        <div class="text-[12px] mt-1">当前预设场景：<b>${RT.esc(sc.label)}</b>。点上方「发起竞价」查看 mock 响应；
+        或先在速查表里选一组可达参数。</div></div></div>
+    </section>`;
+  }
+
+  function renderResp() {
+    const host = document.getElementById('resp');
+    if (!host || !fired) return;
+    host.outerHTML = renderRespHtml(fired.sc);
+    bindRespActions();
+  }
+
+  function renderRespHtml(sc) {
+    const r = sc.resp, w = r && r.winner;
+    const mode = r ? M.ENUMS.priceMode.filter(function (p) { return p.v === r.priceMode; })[0] : null;
+    return `<section class="rt-card mb-5" id="resp">
+      <div class="rt-card-hd">
+        <h2 class="rt-sec-title">② 竞价结果</h2>${RT.tag(sc.st)}
+        ${r && r.fallback ? RT.badge('warn', '兜底广告') : ''}
+        ${r && !r.hasAd ? RT.badge('err', '真空广告') : ''}
+        ${mode ? RT.badge('info', 'priceMode=' + r.priceMode + ' ' + mode.label) : ''}
+        <span class="flex-1"></span><span class="text-[11px] mono text-[#8a93b3]">${RT.esc(sc.note || '')}</span>
+      </div>
+      <div class="rt-card-bd">
+        <div class="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-5">
+          <div>
+            ${r ? `<div class="rt-kv mb-4">
+              <dt>requestId（幂等键）</dt><dd class="mono">${RT.esc(r.requestId)}</dd>
+              <dt>hasAd / fallback</dt><dd>${r.hasAd} / ${r.fallback}</dd>
+              <dt>candidateCnt / matchCnt</dt><dd>${r.candidateCnt} / ${r.matchCnt}
+                <span class="rt-chip">M1 恒同值 · FR-B11</span></dd>
+            </div>` : `<div class="rt-alert err"><span>⚠</span><div>
+              <b>HTTP ${sc.http} · code=${sc.err.code}</b><div class="mono text-[12px] mt-1">${RT.esc(sc.err.msg)}</div>
+              <div class="mt-2 text-[12px]">校验失败<b>不会</b>产生 requestId、不写 bid_log、不发 Kafka 事件（未进 BidService）。</div>
+            </div></div>`}
+            ${w ? winnerCard(w, r) : ''}
+            ${r && r.topCandidates && r.topCandidates.length ? topTable(r) : noCandNote()}
+            <details class="mt-4"><summary class="text-[12.5px] font-semibold text-[#4a5378] cursor-pointer">查看原始响应 JSON（含 cost=null 实况）</summary>
+              ${RT.json({ code: r ? 0 : sc.err.code, msg: r ? 'ok' : sc.err.msg, data: r, wallMs: sc.wallMs })}</details>
+          </div>
+          <div>${sidePanels(sc)}</div>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function winnerCard(w, r) {
+    const second = r.topCandidates.length > 1 ? r.topCandidates[1].bid : w.bid;
+    const disc = r.payPrice == null ? null : (w.bid - r.payPrice);
+    return `<div class="rounded-lg border p-4 mb-4" style="border-color:#bfe4d8;background:#f2fbf8">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="font-bold text-[14px]" style="color:#075643">${r.fallback ? '🛟 兜底广告（保底返回，不计费）' : '🏆 胜出广告'}</div>
+        <span class="mono text-[11px] text-[#66709a]">adId ${w.adId} · advertiserId ${w.advertiserId}</span>
+      </div>
+      <div class="mt-2 text-[13.5px] font-semibold">${RT.esc(w.title)} <span class="rt-chip mono">${RT.esc(w.categoryCode)}</span>
+        ${w.adId === 999999 ? RT.badge('warn', '不存在于 ad 表，禁止跳详情 · FR-G12') : ''}</div>
+      <div class="grid grid-cols-3 gap-3 mt-3">
+        <div><div class="text-[11px] text-[#66709a]">出价 bid</div><div class="num text-[18px] font-bold">${w.bid.toFixed(4)}</div></div>
+        <div><div class="text-[11px] text-[#66709a]">成交价 payPrice</div>
+          <div class="num text-[18px] font-bold" style="color:#0c7a63">${r.payPrice == null ? 'null' : r.payPrice.toFixed(4)}</div></div>
+        <div><div class="text-[11px] text-[#66709a]">二价省下</div>
+          <div class="num text-[18px] font-bold" style="color:${disc === 0 ? '#9a6400' : '#0c7a63'}">${disc == null ? '—' : disc.toFixed(4)}</div></div>
+      </div>
+      ${disc === 0 ? `<div class="rt-hint mt-2">次高价 = 本价（seed 组内 bid 恒定）⇒ <code class="mono">min(bid, bid+0.01) = bid</code>，折扣为 0 是<b>数据所致</b>而非功能异常（§11-2c）。</div>` : ''}
+    </div>`;
+  }
+
+  function topTable(r) {
+    return `<div class="rt-scroll-x"><table class="rt-tbl">
+      <thead><tr><th style="width:70px">序</th><th>adId</th><th>advertiserId</th><th>标题</th><th>类目</th>
+        <th class="n">出价 bid</th><th class="n">次高价</th><th class="n">理论二价</th><th>标记</th></tr></thead>
+      <tbody>${r.topCandidates.map(function (c, i) {
+        const next = r.topCandidates[i + 1] ? r.topCandidates[i + 1].bid : c.bid;
+        const th = Math.min(c.bid, +(next + 0.01).toFixed(4));
+        const win = c.adId === r.winner.adId;
+        return `<tr class="${win ? 'is-win' : ''}"><td class="num">${i + 1}</td>
+          <td class="num">${c.adId}</td><td class="num">${c.advertiserId}</td>
+          <td>${RT.esc(c.title)}</td><td class="mono text-[12px]">${RT.esc(c.categoryCode)}</td>
+          <td class="n">${RT.money(c.bid)}</td><td class="n">${RT.money(next)}</td>
+          <td class="n">${RT.money(th)}</td>
+          <td>${win ? RT.badge('done', '胜出 · 首个预算充足') : (i === 0 && !win ? RT.badge('partial', '预算不足被跳过') : RT.badge('muted', '陪标'))}</td></tr>`;
+      }).join('')}</tbody></table></div>
+      <div class="rt-hint mt-2">Top N = <code class="mono">min(10, matched.size())</code>（BidService:473）；
+      每条仅 5 个字段，<b>不含 dailyBudget / status / creativeUrl</b>（FR-B12）⇒ 想显示"前 10 名剩余预算"需逐条调详情（N+1）或等批量余额接口（Q15）。</div>`;
+  }
+
+  function noCandNote() {
+    return `<div class="rounded-lg border border-[#f0dcae] p-4" style="background:#fffaf0">
+      <div class="font-bold text-[13px]" style="color:#6f4800">topCandidates 为空数组</div>
+      <div class="rt-hint mt-1.5">兜底路径下 <code class="mono">candidateCnt=0 · matchCnt=0 · topCandidates=[]</code>
+      （<code class="mono">buildFallback:397-399</code>），此时结果区<b>没有任何候选可展示</b>。
+      需求文档 §6.2：应显示"兜底广告"徽标 + "不计费"，而不是把 payPrice 当 0 渲染。</div></div>`;
+  }
+
+  function sidePanels(sc) {
+    const r = sc.resp;
+    const over = sc.wallMs != null && sc.wallMs > 1000;
+    return `
+      <div class="rounded-lg border border-[#e4e8f2] p-4 mb-3">
+        <div class="text-[11px] font-bold text-[#4a5378] mb-2">延迟（唯一真实可得的是 wallMs）</div>
+        <div class="flex items-end justify-between"><div class="num text-[30px] font-bold leading-none" style="color:${over ? '#b3261e' : '#1b2559'}">${sc.wallMs == null ? '—' : sc.wallMs}<span class="text-[13px] font-normal text-[#8a93b3]"> ms</span></div>
+          <div class="text-[11px] text-[#66709a] text-right">SLA 预算<br><b class="mono">1000 ms</b></div></div>
+        <div class="rt-lat mt-3"><i style="width:${Math.min(100, (sc.wallMs || 0) / 1000 * 100)}%"></i>
+          <div class="rt-lat-mark" style="left:80%" title="DB 800ms 超时线"></div></div>
+        <div class="rt-hint mt-2">红标 = <code class="mono">MAX_EXECUTION_TIME(800)</code>；<code class="mono">wallMs</code> 在
+        <b>响应外壳顶层</b>而非 <code class="mono">data</code> 内（BidController:32-35）。</div>
+      </div>
+      <div class="rounded-lg border border-[#f3cdc9] p-4 mb-3" style="background:#fffafa">
+        <div class="flex items-center gap-2 mb-1.5"><span class="text-[11px] font-bold" style="color:#b3261e">P99 分位延迟</span>${RT.tag('new', '需新增指标')}</div>
+        <div class="num text-[26px] font-bold rt-na">—</div>
+        <div class="rt-hint mt-2">后端缺 <code class="mono">micrometer-registry-prometheus</code>、无 <code class="mono">MeterRegistry</code> 埋点、
+        分段耗时埋点已注释 ⇒ <code class="mono">data.cost</code> 恒为 <code class="mono">null</code>、<code class="mono">/actuator/prometheus</code> 实际 404。
+        <b>本原型刻意不伪造 P99 数字</b>（§11-7）。</div>
+      </div>
+      <div class="rounded-lg border border-[#e4e8f2] p-4 mb-3">
+        <div class="text-[11px] font-bold text-[#4a5378] mb-2">旁路（不阻塞返回）</div>
+        ${[
+          { t: 'Kafka bid_event', d: 'acks=all · key=' + (r && r.winner ? r.winner.adId : 'fallback') + ' · fire-and-forget', s: 'done' },
+          { t: '本地明细队列', d: 'offer() 纳秒级 · 队列满则丢弃', s: 'done' },
+          { t: 'status=3 回写', d: r && !r.fallback ? '本请求无余额不足候选' : '余额不足候选已入队（100 条/50ms 攒批）', s: 'done' }
+        ].map(function (x) {
+          return `<div class="flex items-start gap-2 py-1.5 border-b border-[#eef1f8] last:border-0">
+            <span class="mt-1">${RT.tag(x.s)}</span>
+            <div><div class="text-[12.5px] font-semibold">${RT.esc(x.t)}</div><div class="rt-hint">${RT.esc(x.d)}</div></div></div>`;
+        }).join('')}
+      </div>
+      <div class="rt-alert info"><span>ⓘ</span><div><b>本响应是 mock</b>：场景取自 <code class="mono">mock-data.js · BID_SCENARIOS</code>，
+      页面未发起任何网络请求。</div></div>`;
+  }
+
+  function bindRespActions() {
+    const b = document.getElementById('btn-burst'); if (b) b.onclick = runBurst;
+  }
+
+  /* ================= 连发（预算耗尽演示） ================= */
+  function burstCard() {
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">③ 连发压测 · 把预算打到耗尽</h2>${RT.tag('partial', '演示级 mock')}
+        <span class="flex-1"></span>${RT.ev('数据库设计说明.md:119 · ExhaustedBuffer:47-51')}</div>
+      <div class="rt-card-bd">
+        <div class="flex items-center gap-3 flex-wrap mb-3">
+          <label class="text-[12.5px] font-semibold text-[#4a5378]">次数</label>
+          <input class="rt-input mono" id="f-burst" type="number" min="1" max="200" value="${burst.n}" style="width:88px">
+          <button class="rt-btn primary" id="btn-burst">▶ 连发并观察状态翻转</button>
+          <span class="rt-hint">真实做法：把某条广告 <code class="mono">daily_budget</code> 改小后连刷 15~20 次，它必然从候选里消失。</span>
+        </div>
+        <div id="burst-out"></div>
+      </div>
+    </section>`;
+  }
+
+  function runBurst() {
+    const el = document.getElementById('f-burst');
+    burst.n = Math.min(200, Math.max(1, +el.value || 20));
+    burst.rows = [];
+    /* 演示口径：预算 1.00 元、二价 0.51 ⇒ 第 2 次即耗尽（真实取决于 payPrice 与 key TTL） */
+    const budget = 1.00, price = 0.51;
+    let remain = budget;
+    for (let i = 1; i <= burst.n; i++) {
+      if (remain >= price) { remain = +(remain - price).toFixed(4); burst.rows.push({ i: i, kind: '正常胜出', pay: price, remain: remain, marked: false }); }
+      else {
+        const firstMark = burst.rows.filter(function (r) { return r.marked; }).length === 0;
+        burst.rows.push({ i: i, kind: '兜底（预算不足）', pay: null, remain: remain, marked: firstMark });
+      }
+    }
+    const host = document.getElementById('burst-out');
+    const marks = burst.rows.filter(function (r) { return r.marked; }).length;
+    host.innerHTML = `<div class="rt-alert warn mb-3"><span>◐</span><div>
+      ${burst.n} 次中 <b>${burst.rows.filter(function (r) { return r.kind === '正常胜出'; }).length}</b> 次成功扣费、
+      <b>${burst.n - burst.rows.filter(function (r) { return r.kind === '正常胜出'; }).length}</b> 次走兜底；
+      第 <b>${burst.rows.filter(function (r) { return r.marked; })[0].i}</b> 次触发余额不足 ⇒ id 投递 <code class="mono">ExhaustedBuffer</code> ⇒
+      后台攒批（100 条 / 50ms）<code class="mono">UPDATE ad SET status=3 WHERE status=1 AND id IN (...)</code> ⇒
+      下一次检索的 <code class="mono">WHERE a.status=1</code> 把它排除。<b>回写不阻塞本次返回</b>。</div></div>
+      <div class="rt-scroll-x" style="max-height:260px;overflow:auto"><table class="rt-tbl">
+      <thead><tr><th style="width:56px">#</th><th>结果</th><th class="n">payPrice</th><th class="n">剩余预算</th><th>副作用</th></tr></thead>
+      <tbody>${burst.rows.slice(0, 40).map(function (r) {
+        return `<tr><td class="num">${r.i}</td>
+          <td>${r.kind === '正常胜出' ? RT.badge('done', r.kind) : RT.badge('warn', r.kind)}</td>
+          <td class="n">${RT.money(r.pay)}</td><td class="n">${RT.money(r.remain)}</td>
+          <td>${r.marked ? RT.badge('partial', '→ 后台标 status=3（可丢·自愈）') : '<span class="rt-na">—</span>'}</td></tr>`;
+      }).join('')}</tbody></table></div>
+      ${burst.n > 40 ? `<div class="rt-hint mt-2">仅显示前 40 行（共 ${burst.n}）。</div>` : ''}
+      <div class="rt-hint mt-2">注：本区块是<b>交互演示</b>而非业务实现；真实扣减由 Redis Lua 完成，单位「分」（BudgetService:165）。
+      想观察真实的 <code class="mono">status</code> 翻转，用 <a class="underline" href="ads.html">广告列表</a> 的状态页签筛选 3=已耗尽。</div>`;
+    void marks;
+  }
+
+  /* ================= 7 个失败出口 ================= */
+  function exitsCard() {
+    const E = M.RESILIENCE.exits;
+    return `<section class="rt-card mb-5">
+      <div class="rt-card-hd"><h2 class="rt-sec-title">④ 兜底收敛全景 · 7 个失败出口</h2>${RT.tag('done')}
+        <span class="flex-1"></span>${RT.ev('BidService:139-258 · requirements §4.6')}</div>
+      <div class="rt-card-bd">
+        <p class="rt-hint mb-3">设计主张：<b>任何「不该打 / 打失败 / 超时 / 预算耗尽」都统一收敛到兜底广告，绝不返回空、绝不请求失败</b>。
+        每个出口在 return 前都调一次 <code class="mono">emit()</code>（5 处调用点：<code class="mono">:141 / :158 / :171 / :256 / :266</code>），
+        所以<b>兜底也会计入曝光</b>（对账须剔除，FR-H6）。</p>
+        <div class="grid md:grid-cols-2 xl:grid-cols-3 gap-3">${E.map(function (x) {
+          return `<div class="rounded-lg border border-[#e4e8f2] p-3.5">
+            <div class="flex items-center gap-2"><span class="num font-bold text-[#1b2559]">#${x.no}</span>
+              <span class="text-[13px] font-semibold">${RT.esc(x.cond)}</span></div>
+            <div class="flex items-center gap-2 mt-2">${RT.badge('warn', 'hasAd=true · fallback=true · priceMode=2 · payPrice=null')}
+              <span class="rt-chip mono">${RT.esc(x.ev)}</span></div></div>`;
+        }).join('')}</div>
+        <div class="rt-alert err mt-4"><span>⚠</span><div><b>第 8 种出口（刻意保留的对照组）</b>：
+          <code class="mono">rtb.fallback.enabled=false</code> ⇒ 返回<b>真正的空广告</b>（hasAd=false），用于测量"改造前空广告率"。
+          <b class="text-[#b3261e]">但它有副作用</b>：空事件的 <code class="mono">adId=null</code> 会撞
+          <code class="mono">ad_freq.ad_id NOT NULL</code> / <code class="mono">bid_stat_hourly.ad_id NOT NULL</code> ⇒ 消费报错 → 不 ack → 同分区无限重投（§11-1）。
+          <a class="underline" href="kafka.html">详见旁路监控台</a>。</div></div>
+      </div>
+    </section>`;
+  }
+
+  /* ================= 其它状态视图 ================= */
+  function loadingResp() {
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">② 竞价结果</h2>
+      ${RT.badge('muted', '请求中')}</div><div class="rt-card-bd">
+      <div class="grid lg:grid-cols-[minmax(0,1fr)_360px] gap-5"><div>
+      <div class="rt-sk" style="height:14px;width:60%"></div>
+      <div class="rt-sk mt-3" style="height:76px"></div>
+      <div class="rt-sk mt-4" style="height:180px"></div></div>
+      <div><div class="rt-sk" style="height:110px"></div><div class="rt-sk mt-3" style="height:96px"></div></div></div>
+      <div class="rt-hint mt-4">主链路最坏阻塞 ≈ <b>800ms~1s</b>（M9 去线程池后由 SQL hint 决定，BidService:350 注释）
+      ⇒ 前端 loading 兜底阈值应 &gt; 1000ms，超时后提示"已超 SLA 预算，可能已兜底"而不是无限转圈。</div></div></section>`;
+  }
+
+  function emptyResp() {
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">② 竞价结果</h2>
+      ${RT.tag('done', '接口正常')}</div><div class="rt-card-bd">
+      <div class="rt-alert info mb-3"><span>ⓘ</span><div>HTTP 200 · <code class="mono">code=0</code> · 但候选集为空 ⇒
+      <b>这是兜底空态</b>，不是"无数据"。</div></div>
+      <pre class="rt-pre">{
+  "code": 0, "msg": "ok",
+  "data": {
+    "requestId": "2b91f4d07ac34b52ae180d6f91cc3312",
+    "hasAd": true, "fallback": true, "priceMode": 2, "payPrice": null,
+    "candidateCnt": 0, "matchCnt": 0, "topCandidates": [],
+    "winner": { "adId": 999999, "advertiserId": 0, "title": "兜底保底广告", "categoryCode": "mobile", "bid": 0.01 },
+    "cost": null
+  },
+  "wallMs": 24
+}</pre>
+      <div class="rt-empty"><div class="ic">∅</div>
+        <div class="mt-2 text-[13.5px] font-semibold text-[#4a5378]">topCandidates 为空数组，无候选可列表化</div>
+        <div class="text-[12px] mt-1 max-w-[620px] mx-auto">三种空态必须在 UI 上区分：<b>①候选为空→兜底</b>（本例，hasAd=true）；
+        <b>②兜底关闭→真空广告</b>（hasAd=false，仅 fallback.enabled=false）；<b>③入参非法→400</b>（无 data）。
+        ${RT.esc('BidService:169-173 / :379-389')}</div></div></div></section>`;
+  }
+
+  function errorResp() {
+    const sc = SC.filter(function (s) { return s.key === 'invalid'; })[0];
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">② 竞价结果</h2>
+      ${RT.badge('err', 'HTTP ' + sc.http)}</div><div class="rt-card-bd">
+      <div class="rt-alert err"><span>⚠</span><div>
+        <b>校验失败态（400）</b>：请求在进 Service <b>之前</b>被 @Valid 拦下
+        <div class="mono text-[12px] mt-2">{ "code": 400, "msg": "${RT.esc(sc.err.msg)}" }</div>
+        <div class="mt-2 text-[12.5px]">msg 是 <code class="mono">字段名 + 约束文案</code> 的分号拼接
+        （<code class="mono">GlobalExceptionHandler:50-57</code>）⇒ 前端可<b>按字段名精确回填</b>错误提示，无需自己再校验一遍。
+        ${RT.esc('BidFlowTest:100-120 断言的正是这个形态')}</div>
+        <div class="mt-2 text-[12.5px]">此类失败<b>不产生 requestId</b>、不写 bid_log、不发 Kafka 事件。</div>
+      </div></div>
+      <div class="mt-4"><div class="text-[12px] font-bold text-[#4a5378] mb-2">其他错误态</div>
+        <table class="rt-tbl"><thead><tr><th>HTTP / code</th><th>msg</th><th>触发</th></tr></thead><tbody>
+        ${M.ERRORS.filter(function (e) { return e.http !== 400 || /参数|请求体/.test(e.msg); }).slice(0, 6).map(function (e) {
+          return `<tr><td><span class="num font-bold">${e.http}</span> <span class="rt-chip mono">code=${e.code}</span></td>
+            <td class="mono text-[12px]">${RT.esc(e.msg)}</td><td class="rt-hint">${RT.esc(e.when)}</td></tr>`;
+        }).join('')}</tbody></table></div>
+      </div></section>`;
+  }
+
+  function permResp() {
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">未登录 / 权限不足（模拟态）</h2>
+      ${RT.tag('new', '后端无鉴权')}</div><div class="rt-card-bd">
+      <div class="rt-alert warn"><span>🔒</span><div>
+        后端<b>没有</b>认证与授权（无 Security 依赖、无拦截器）⇒ <code class="mono">POST /bid</code> 与全部 <code class="mono">/admin/**</code> 均<b>匿名可调</b>，
+        不存在 401/403 分支。本视图是"若产品决定加登录"的占位：<br>
+        <span class="mono text-[12px] mt-2 inline-block">{ "code": 401, "msg": "未登录" } ← 当前后端不会返回此结构</span>
+        <div class="mt-2 text-[12px]">另需注意：即便加了登录，<code class="mono">advertiserId</code> 目前只是列表筛选条件而非数据隔离边界，
+        任何登录者都能 PUT/DELETE 任意广告主的广告（§9.5）。</div></div></div></div></section>`;
+  }
+
+  function notePartial() {
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">本页「部分实现」清单</h2>${RT.tag('partial')}</div>
+      <div class="rt-card-bd"><div class="space-y-2">
+      ${[['data.cost 恒为 null', '分段耗时埋点代码已注释（BidService:487-494）⇒ 页面只能用顶层 wallMs'],
+         ['P99 / 分位指标缺失', '缺 micrometer-registry-prometheus，无 MeterRegistry（§11-7）⇒ 显示 "—"'],
+         ['seed 数据集下二价折扣恒 0', '组内 bid 相同（§11-2c）⇒ 需切 gen_ad_data 才演示得动'],
+         ['candidateCnt == matchCnt', 'M1 无 Java 侧过滤，两值恒同（FR-B11）⇒ 不能画成真实漏斗'],
+         ['topCandidates 字段不足', '无 dailyBudget/status（FR-B12）⇒ "前 10 名剩余预算"要 N+1 或新接口'],
+         ['filterCost / sortCost 恒 0', '过滤与排序已下推 SQL（FR-F9）⇒ 不得画成有效柱']].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">
+          ${RT.tag('partial')}<div><div class="text-[13px] font-semibold">${RT.esc(x[0])}</div>
+          <div class="rt-hint">${RT.esc(x[1])}</div></div></div>`;
+      }).join('')}</div></div></section>`;
+  }
+
+  function noteNew() {
+    return `<section class="rt-card mb-5"><div class="rt-card-hd"><h2 class="rt-sec-title">若要让本页"完整"，后端需补</h2>${RT.tag('new')}</div>
+      <div class="rt-card-bd"><div class="space-y-2">
+      ${[['GET /admin/breaker', '熔断状态（当前 BreakerGate.impl() 只进启动日志）', 'FR-G15'],
+         ['POST /admin/fault/inject', '故障注入（当前 S3/S4 要重启服务或 DROP INDEX）', 'FR-G16'],
+         ['GET /admin/balance?adId=', '批量余额（让候选表能显示"剩余预算"）', 'FR-C9'],
+         ['GET /admin/stats/hourly', '小时大盘（本页无历史趋势可对照）', 'P10'],
+         ['自定义指标或恢复 cost 埋点', '让 P99 与四段耗时可查', '§11-7']].map(function (x) {
+        return `<div class="flex items-start gap-2 py-2 border-b border-[#eef1f8] last:border-0">
+          ${RT.tag('new')}<div><div class="mono text-[13px] font-bold" style="color:#1a4fd6">${RT.esc(x[0])}</div>
+          <div class="rt-hint">${RT.esc(x[1])} · ${RT.esc(x[2])}</div></div></div>`;
+      }).join('')}</div>
+      <div class="rt-hint mt-3">本页<b>核心功能不需要任何新接口</b> —— 只有上述增强项缺失。</div></div></section>`;
+  }
+})();
+</script>
+</body>
+</html>
