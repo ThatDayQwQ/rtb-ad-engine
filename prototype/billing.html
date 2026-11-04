@@ -43,9 +43,11 @@
 <script>
 (function () {
   'use strict';
-  var M = window.MOCK, B = M.BILLING;
+  var M = window.MOCK;
+  var B = null;   /* 当前账户的账单数据，boot 后填充 */
 
-  RT.boot({ page: 'billing', title: '花费与账单', crumb: '广告主控制台 /', mount: 'page' });
+  if (RT.boot({ page: 'billing', title: '花费与账单', crumb: '广告主控制台 /', mount: 'page' }) === false) return;
+  B = M.billingFor(RT.me().id);
   RT.onState(render);
 
   function card(c) {
@@ -55,13 +57,16 @@
       '<div class="kpi-v rt-num">' + v + (c.unit === '%' ? '' : '<small>' + RT.esc(c.unit) + '</small>') + '</div>' +
       '</div>';
   }
-
   function pill(s) {
     var m = M.AD_STATUS[s];
     return '<span class="pill ' + m.color + '">' + RT.esc(m.label) + '</span>';
   }
 
   function budgetTable() {
+    if (!B.budgets.length) {
+      return '<table class="rt-tbl" style="min-width:700px"><tbody>' +
+        RT.emptyRow(6, '本账户还没有投放中的计划', '新建计划并设置日预算后，这里会显示每个计划的消耗进度') + '</tbody></table>';
+    }
     var rows = B.budgets.map(function (b) {
       return '<tr>' +
         '<td>' + RT.esc(b.name) + '<div class="rt-hint">计划 ID ' + b.id + '</div></td>' +
@@ -82,7 +87,11 @@
   }
 
   function billTable() {
-    var rows = B.rows.map(function (r) {
+    if (!B.bills.length) {
+      return '<table class="rt-tbl" style="min-width:620px"><tbody>' +
+        RT.emptyRow(4, '还没有扣费流水', '计划竞得广告并产生扣费后，这里会逐笔入账') + '</tbody></table>';
+    }
+    var rows = B.bills.map(function (r) {
       return '<tr>' +
         '<td class="mono">' + RT.esc(r.tsText) + '</td>' +
         '<td class="mono">' + RT.esc(r.eventId) + '</td>' +
@@ -100,22 +109,36 @@
   }
 
   function normal() {
-    return '<div class="k4 mb16">' + B.cards.map(card).join('') + '</div>' +
+    var me = RT.me();
+    var other = M.ACCOUNTS.filter(function (a) { return a.id !== me.id; })[0];
+    return '<div class="sp-b mb12">' +
+        '<div><span style="font-size:14px;font-weight:600">' + RT.esc(me.name) + ' 的花费与账单</span>' +
+          RT.badge('mock', '后端无登录接口与归属校验，按账户过滤为前端模拟') + '</div>' +
+      '</div>' +
+
+      '<div class="k4 mb16">' + B.cards.map(card).join('') + '</div>' +
 
       '<div class="rt-alert info mb16"><b>账单怎么来的</b><span>' +
       '每次竞价成交后，系统按二价规则算出实际扣费并记录一笔账单；' +
-      '同一笔竞价即使被重复处理，也只会入账一次。计划当日消耗达到日预算后自动停止投放，次日恢复。</span></div>' +
+      '同一笔竞价即使被重复处理，也只会入账一次。计划当日消耗达到日预算后自动停止投放，次日恢复。' +
+      '本页只统计<b>当前账户</b>的计划。</span></div>' +
 
       '<div class="rt-card mb16">' +
         '<div class="rt-card-h"><span class="rt-card-t">计划预算与消耗</span>' +
-        RT.badge('partial', '日预算可直接读取；已消耗与剩余需要聚合查询接口，当前为演示值') + '</div>' +
+        RT.badge('partial', '日预算可直接读取；已消耗与剩余需要聚合查询接口，当前为演示值') +
+        '<span class="rt-card-tools rt-hint">' + B.budgets.length + ' 个计划</span></div>' +
         '<div class="rt-card-b tight">' + budgetTable() + '</div></div>' +
 
       '<div class="rt-card">' +
         '<div class="rt-card-h"><span class="rt-card-t">扣费流水</span>' +
         RT.badge('partial', '每笔扣费都已记录入库，缺一个查询接口') +
-        '<span class="rt-card-tools rt-hint">最近 8 笔</span></div>' +
-        '<div class="rt-card-b tight">' + billTable() + '</div></div>';
+        '<span class="rt-card-tools rt-hint">按消耗从高到低</span></div>' +
+        '<div class="rt-card-b tight">' + billTable() + '</div></div>' +
+
+      (other ? '<div class="rt-hint mt16">另一个账户「' + RT.esc(other.name) + '」今日消耗 ' +
+        RT.money(M.billingFor(other.id).totalToday) + ' 元，' +
+        '与本账户<b>完全隔离</b>，互相看不到对方的计划与账单。' +
+        '但两个账户的计划会在同一场竞价里竞争——可在「平台工具 · 竞价模拟台」看到同台过程。</div>' : '');
   }
 
   function render(state) {
@@ -138,7 +161,10 @@
           '<div class="kpi-v rt-num" style="color:var(--ink-3)">—</div></div>';
       }).join('') + '</div>' +
         RT.emptyBox('今天还没有产生花费',
-          '计划开始投放并有广告展示后，这里会显示消耗汇总与每一笔扣费明细。');
+          '计划开始投放并有广告展示后，这里会显示消耗汇总与每一笔扣费明细。',
+          '去新建计划', 'btn-new');
+      var n = document.getElementById('btn-new');
+      if (n) n.onclick = function () { location.href = 'campaign-form.html'; };
       return;
     }
 

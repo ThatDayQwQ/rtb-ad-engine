@@ -19,8 +19,10 @@
   .preset { border: 1px solid var(--line); background: #fafbfc; border-radius: 5px;
     padding: 7px 10px; font-size: 12px; color: var(--ink-2); cursor: pointer; text-align: left; }
   .preset:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
+  .preset .ex { display: block; font-size: 11px; color: var(--ink-3); margin-top: 2px; }
   .win-box { background: linear-gradient(135deg, #15265c, #2b5ce6); color: #fff;
     border-radius: var(--r); padding: 16px 18px; }
+  .win-box.lose { background: linear-gradient(135deg, #4a4f5a, #6b7280); }
   .win-t { font-size: 12px; opacity: .82; }
   .win-n { font-size: 17px; font-weight: 600; margin-top: 3px; }
   .win-meta { display: flex; gap: 22px; margin-top: 12px; flex-wrap: wrap; }
@@ -39,7 +41,9 @@
     display: flex; align-items: center; padding: 0 9px; color: #fff; font-size: 12px; font-weight: 600;
     min-width: 40px; }
   .meter-bar.end { background: linear-gradient(90deg, #00a870, #4ec79c); }
+  .meter-bar.zero { background: #c9cdd4; }
   .meter-x { font-size: 11.5px; color: var(--ink-3); }
+  tr.mine td { background: #f7faff; }
 </style>
 </head>
 <body class="rt-boot">
@@ -71,8 +75,8 @@
   RT.boot({ page: 'bid-simulator', title: '竞价模拟台', crumb: '平台工具 /', mount: 'page' });
   RT.onState(render);
 
-  function field(id, label, inner, hint, badge) {
-    return '<div class="fgroup"><div class="fl">' + RT.esc(label) + (badge || '') + '</div>' +
+  function field(id, label, inner, hint) {
+    return '<div class="fgroup"><div class="fl">' + RT.esc(label) + '</div>' +
       inner + (hint ? '<div class="fhint">' + RT.esc(hint) + '</div>' : '') + '</div>';
   }
   function sel(id, list, cur, valKey, nameKey) {
@@ -84,9 +88,9 @@
 
   function formPanel() {
     return '<div class="rt-card"><div class="rt-card-h"><span class="rt-card-t">① 模拟一次竞价请求</span>' +
-        RT.badge('done', '完全对接后端竞价接口，入参字段与线上一致') + '</div>' +
+        RT.badge('done', '撮合规则对齐后端竞价接口：三维定向求交 + 出价降序 + 二价结算') + '</div>' +
       '<div class="rt-card-b">' +
-        '<div class="fhint mb12">模拟一个用户打开 App 看到广告位的那一刻，系统会拿这些条件去匹配计划。</div>' +
+        '<div class="fhint mb12">模拟一个用户打开 App 看到广告位的那一刻。系统会拿这些条件去<b>全部账户</b>的在投计划里找匹配——不按账户过滤。</div>' +
         field('p-slot', '广告位', sel('p-slot', M.SLOT_CODES, form.slotCode, 'code', 'name')) +
         field('p-region', '地域', '<select class="rt-sel" id="p-region">' + M.REGIONS.map(function (v) {
           return '<option value="' + v + '"' + (form.region === v ? ' selected' : '') + '>' +
@@ -97,12 +101,17 @@
         field('p-gender', '性别', '<select class="rt-sel" id="p-gender">' +
           '<option value="1"' + (form.gender === 1 ? ' selected' : '') + '>男</option>' +
           '<option value="2"' + (form.gender === 2 ? ' selected' : '') + '>女</option></select>') +
-        field('p-cat', '行业类目', sel('p-cat', M.CATEGORY, form.categoryCode, 'code', 'name'),
-          '只匹配同类目的计划') +
+        field('p-cat', '行业类目', '<select class="rt-sel" id="p-cat"><option value="">不限类目</option>' +
+          M.CATEGORY.map(function (c) {
+            return '<option value="' + c.code + '"' + (form.categoryCode === c.code ? ' selected' : '') + '>' +
+              RT.esc(c.name) + '</option>';
+          }).join('') + '</select>',
+          '留空表示不限；传了则只匹配同类目的计划') +
         '<button class="rt-btn pri lg" id="btn-run" style="width:100%;margin-top:4px">发起竞价</button>' +
-        '<div class="rt-hint mt12">常用组合</div>' +
+        '<div class="rt-hint mt12">四个演示场景（分别验证落败 / 二价折扣 / 唯一候选 / 保底）</div>' +
         '<div class="presets mt8">' + M.SIM.presets.map(function (p, i) {
-          return '<button class="preset" data-preset="' + i + '">' + RT.esc(p.name) + '</button>';
+          return '<button class="preset" data-preset="' + i + '">' + RT.esc(p.name) +
+            '<span class="ex">' + RT.esc(p.expect) + '</span></button>';
         }).join('') + '</div>' +
       '</div></div>';
   }
@@ -111,37 +120,71 @@
     if (!r) {
       return '<div class="rt-card"><div class="rt-card-h"><span class="rt-card-t">② 竞价结果</span></div>' +
         '<div class="rt-card-b">' + RT.emptyBox('还没有发起竞价',
-          '在左侧设置人群与广告位，点击「发起竞价」查看系统如何选出广告并计费。') + '</div></div>';
+          '在左侧设置人群与广告位，点击「发起竞价」查看<b>所有账户</b>的计划如何同台竞争。') + '</div></div>';
     }
 
     var bars = [
       { l: '收到竞价请求', v: 1, x: '用户触发一次广告请求' },
-      { l: '匹配到计划', v: r.candidateCnt, x: '按人群与类目筛出候选' },
+      { l: '匹配到计划', v: r.candidateCnt, x: '跨全部账户按人群与类目筛出候选' },
       { l: '符合定向条件', v: r.matchCnt, x: '进入出价比较环节' },
-      { l: '最终胜出', v: 1, x: '按出价排序后最高者胜出' }
+      { l: '最终胜出', v: r.fallback ? 0 : 1, x: r.fallback ? '无人可投，返回保底广告' : '出价最高者胜出' }
     ];
-    var maxV = Math.max.apply(null, bars.map(function (b) { return b.v; }));
+    var maxV = Math.max.apply(null, bars.map(function (b) { return b.v; })) || 1;
+
+    /* 保底分支 */
+    if (r.fallback) {
+      return '<div class="rt-card mb16">' +
+          '<div class="rt-card-h"><span class="rt-card-t">② 竞价过程</span>' +
+          RT.badge('done', '候选为 0 时走保底分支，与后端一致') + '</div>' +
+          '<div class="rt-card-b">' + bars.map(function (b) {
+            var w = Math.max(8, Math.round(b.v / maxV * 100));
+            return '<div class="meter"><div class="meter-l">' + RT.esc(b.l) + '</div>' +
+              '<div class="meter-bar' + (b.v === 0 ? ' zero' : (b.v === 1 ? ' end' : '')) + '" style="width:' + w + '%">' +
+              RT.int(b.v) + '</div><div class="meter-x">' + RT.esc(b.x) + '</div></div>';
+          }).join('') +
+          '<div class="rt-hint mt12">请求编号 ' + RT.esc(r.requestId) + ' · 本次响应耗时 ' + RT.int(r.wallMs) + ' ms</div>' +
+          '</div></div>' +
+
+        '<div class="win-box lose mb16">' +
+          '<div class="win-t">本次返回</div>' +
+          '<div class="win-n">兜底保底广告</div>' +
+          '<div class="win-meta"><div>实际扣费<b>不扣费</b></div><div>计价方式<b>保底</b></div></div>' +
+        '</div>' +
+
+        '<div class="rt-card">' +
+          '<div class="rt-card-h"><span class="rt-card-t">为什么没有广告可投</span>' +
+          RT.badge('done', '对应后端「候选为空 → 保底」分支') + '</div>' +
+          '<div class="rt-card-b"><div class="rt-alert warn" style="margin-bottom:0">' +
+          '<b>没有任何在投计划命中这组人群</b><span>该地域 / 年龄段 / 性别的组合下，两个账户都没有在投计划。' +
+          '系统不会返回空结果，而是给出保底广告且不扣费——保证媒体侧这次展示不空手。</span></div></div>' +
+        '</div>';
+    }
+
+    var accounts = {};
+    r.topCandidates.forEach(function (c) { accounts[c.accountName] = (accounts[c.accountName] || 0) + 1; });
+    var acctSummary = Object.keys(accounts).map(function (k) {
+      return RT.esc(k) + ' ' + accounts[k] + ' 个';
+    }).join(' · ');
 
     return '<div class="rt-card mb16">' +
         '<div class="rt-card-h"><span class="rt-card-t">② 竞价过程</span>' +
-        RT.badge('done', '漏斗各环节数值均为竞价接口真实返回') + '</div>' +
+        RT.badge('done', '漏斗各环节数值均由撮合逻辑算出') + '</div>' +
         '<div class="rt-card-b">' +
           bars.map(function (b) {
             var w = Math.max(8, Math.round(b.v / maxV * 100));
             return '<div class="meter"><div class="meter-l">' + RT.esc(b.l) + '</div>' +
               '<div class="meter-bar' + (b.v === 1 ? ' end' : '') + '" style="width:' + w + '%">' +
-              RT.esc(b.l === '收到竞价请求' || b.l === '最终胜出' ? '1' : RT.int(b.v)) + '</div>' +
-              '<div class="meter-x">' + RT.esc(b.x) + '</div></div>';
+              RT.int(b.v) + '</div><div class="meter-x">' + RT.esc(b.x) + '</div></div>';
           }).join('') +
-          '<div class="rt-hint mt12">请求编号 ' + RT.esc(r.requestId) + ' · 本次响应耗时 ' +
-          RT.int(r.wallMs) + ' ms</div>' +
+          '<div class="rt-hint mt12">候选来自 ' + acctSummary + ' · 请求编号 ' + RT.esc(r.requestId) +
+          ' · 本次响应耗时 ' + RT.int(r.wallMs) + ' ms</div>' +
         '</div></div>' +
 
       '<div class="win-box mb16">' +
         '<div class="win-t">胜出计划</div>' +
         '<div class="win-n">' + RT.esc(r.winner.name) + '</div>' +
         '<div class="win-meta">' +
-          '<div>计划 ID<b>' + RT.int(r.winner.adId) + '</b></div>' +
+          '<div>归属账户<b>' + RT.esc(r.winner.accountName) + '</b></div>' +
           '<div>本计划出价<b>' + RT.money(r.winBid, 4) + ' 元</b></div>' +
           '<div>次名出价<b>' + RT.money(r.secondBid, 4) + ' 元</b></div>' +
           '<div>实际扣费<b>' + RT.money(r.payPrice, 4) + ' 元</b></div>' +
@@ -152,7 +195,7 @@
         RT.badge('done', '成交价 = min(自身出价, 次名出价 + 最小加价)，最小加价 0.01 元') + '</div>' +
         '<div class="rt-card-b">' +
           '<div class="rt-calc">' +
-            '<div class="calc-row"><span>本计划出价</span><span class="rt-num">' + RT.money(r.winBid, 4) + ' 元</span></div>' +
+            '<div class="calc-row"><span>胜出计划出价</span><span class="rt-num">' + RT.money(r.winBid, 4) + ' 元</span></div>' +
             '<div class="calc-row"><span>次名计划出价</span><span class="rt-num">' + RT.money(r.secondBid, 4) + ' 元</span></div>' +
             '<div class="calc-row"><span>最小加价</span><span class="rt-num">' + RT.money(M.SIM.minIncrement, 2) + ' 元</span></div>' +
             '<div class="calc-row"><span>次名出价 + 加价</span><span class="rt-num">' +
@@ -161,46 +204,67 @@
           '</div>' +
           '<div class="rt-hint mt12">' +
             (r.capped
-              ? '次名出价加上最小加价后超过了本计划出价，因此按本计划出价收费。'
-              : '次名出价加上最小加价仍低于本计划出价，因此按「次名 + 1 分钱」收费 —— 这就是二价机制：赢家不必付自己的报价。') +
+              ? '只有一个候选（或次名加价后已超过自身出价），因此按<b>自己的报价</b>收费。'
+              : '次名出价加上最小加价仍低于胜出者出价，因此按「次名 + 1 分钱」收费 —— 这就是二价机制：<b>赢家不必付自己的报价</b>。') +
           '</div>' +
         '</div></div>' +
 
       '<div class="rt-card">' +
-        '<div class="rt-card-h"><span class="rt-card-t">④ 同场竞价的其它计划</span>' +
-        '<span class="rt-card-tools rt-hint">按出价从高到低</span></div>' +
-        '<div class="rt-card-b tight"><div class="rt-scroll-x"><table class="rt-tbl" style="min-width:520px">' +
-        '<thead><tr><th style="width:52px">排名</th><th>计划名称</th><th class="n">出价</th><th class="n">结果</th></tr></thead><tbody>' +
+        '<div class="rt-card-h"><span class="rt-card-t">④ 同场竞价的全部计划</span>' +
+        '<span class="rt-card-tools rt-hint">跨账户 · 按出价从高到低</span></div>' +
+        '<div class="rt-card-b tight"><div class="rt-scroll-x"><table class="rt-tbl" style="min-width:640px">' +
+        '<thead><tr><th style="width:52px">排名</th><th>计划名称</th><th style="width:150px">归属账户</th>' +
+        '<th class="n" style="width:96px">出价</th><th class="n" style="width:110px">结果</th></tr></thead><tbody>' +
         r.topCandidates.map(function (c, i) {
-          return '<tr><td><span class="rank ' + (i === 0 ? 'first' : (i === 1 ? 'second' : '')) + '">' + c.rank + '</span></td>' +
-            '<td>' + RT.esc(c.name) + '<div class="rt-hint">计划 ID ' + c.adId + '</div></td>' +
+          var isMine = c.mine;
+          return '<tr class="' + (isMine ? 'mine' : '') + '">' +
+            '<td><span class="rank ' + (i === 0 ? 'first' : (i === 1 ? 'second' : '')) + '">' + c.rank + '</span></td>' +
+            '<td>' + RT.esc(c.name) + '<div class="rt-hint">计划 ID ' + c.adId + ' · ' + RT.esc(c.categoryName) + '</div></td>' +
+            '<td>' + RT.accountChip(c.advertiserId, RT.me() ? RT.me().id : null) + '</td>' +
             '<td class="n rt-num">' + RT.money(c.bid, 4) + '</td>' +
             '<td class="n">' + (i === 0 ? RT.tag('胜出', 'done') : (i === 1 ? RT.tag('次名', 'info') : RT.tag('未胜出'))) + '</td></tr>';
-        }).join('') + '</tbody></table></div></div></div>';
+        }).join('') + '</tbody></table></div>' +
+        '<div class="rt-card-b rt-hint">高亮行为当前登录账户「' + RT.esc(RT.me() ? RT.me().name : '') + '」的计划。' +
+        '可以看到<b>其他账户的计划也在同一场竞拍里</b>，且可能压过你的出价——这正是二价拍卖的跨账户竞争。</div></div></div>';
   }
 
   function normal() {
+    var me = RT.me();
     return '<div class="rt-alert info mb16"><b>这是做什么的 · 给谁用的</b><span>' +
       '本页属于<b>平台工具</b>，不是广告主功能：真实使用方是平台运营与技术支持，' +
       '用于向媒体方演示竞价过程、或排查「为什么这次没投出去」。' +
-      '广告主看到的是计划竞得率等汇总指标，而不是单次竞价过程。' +
-      '本页模拟一个用户看到广告位的瞬间，系统如何在几十个候选计划中选出一个胜出者并按二价计费。</span></div>' +
+      '与广告主页面的关键区别：<b>这里能看到全部账户的计划同台竞价</b>，' +
+      '而广告主的「广告计划管理」只列出自己账户的计划。' +
+      (me ? '当前登录账户为「' + RT.esc(me.name) + '」，其计划会在候选表中高亮。' : '') +
+      '</span></div>' +
       '<div class="two">' + formPanel() + '<div>' + resultPanel(result) + '</div></div>';
+  }
+
+  function compute() {
+    var g = function (id) { var e = document.getElementById(id); return e ? e.value : ''; };
+    form = {
+      slotCode: g('p-slot'), region: g('p-region'),
+      age: Math.min(120, Math.max(0, Number(g('p-age')) || 25)),
+      gender: Number(g('p-gender')) || 1,
+      categoryCode: g('p-cat')
+    };
+    result = M.SIM.run(form);
+    /* 标出哪些候选属于当前账户 */
+    if (result.topCandidates) {
+      var myId = RT.me() ? RT.me().id : null;
+      result.topCandidates.forEach(function (c) { c.mine = (c.advertiserId === myId); });
+      if (result.winner) result.winner.mine = (result.winner.advertiserId === myId);
+    }
   }
 
   function bind() {
     var run = document.getElementById('btn-run');
     if (run) run.onclick = function () {
-      var g = function (id) { var e = document.getElementById(id); return e ? e.value : ''; };
-      form = {
-        slotCode: g('p-slot'), region: g('p-region'),
-        age: Math.min(120, Math.max(0, Number(g('p-age')) || 25)),
-        gender: Number(g('p-gender')) || 1,
-        categoryCode: g('p-cat')
-      };
-      result = M.SIM.run(form);
-      render(RT.is('normal') ? 'normal' : RT._cur);
-      RT.toast('已发起竞价：匹配 ' + result.candidateCnt + ' 个计划，' + RT.money(result.payPrice, 4) + ' 元成交');
+      compute();
+      render('normal');
+      RT.toast(result.fallback
+        ? '已发起竞价：无匹配计划，返回保底广告且不扣费'
+        : '已发起竞价：' + result.candidateCnt + ' 个候选，' + RT.esc(result.winner.accountName) + ' 胜出，扣 ' + RT.money(result.payPrice, 4) + ' 元');
     };
     document.querySelectorAll('[data-preset]').forEach(function (b) {
       b.onclick = function () {
@@ -208,9 +272,9 @@
         form = { slotCode: form.slotCode, region: p.region, age: p.age, gender: p.gender, categoryCode: p.categoryCode };
         var map = { 'p-region': form.region, 'p-age': form.age, 'p-gender': form.gender, 'p-cat': form.categoryCode };
         Object.keys(map).forEach(function (id) { var e = document.getElementById(id); if (e) e.value = map[id]; });
-        result = M.SIM.run(form);
+        compute();
         render('normal');
-        RT.toast('已套用组合：' + p.name);
+        RT.toast('已套用场景：' + p.name + ' → ' + p.expect);
       };
     });
   }
@@ -228,13 +292,10 @@
 
     if (state === 'empty') {
       host.innerHTML = RT.emptyBox('还没有发起过竞价',
-        '在左侧填好人群与广告位，点击「发起竞价」即可看到系统如何选出广告。',
+        '在左侧填好人群与广告位，点击「发起竞价」即可看到全部账户的计划如何竞争。',
         '发起一次示例竞价', 'btn-demo');
       var b = document.getElementById('btn-demo');
-      if (b) b.onclick = function () {
-        result = M.SIM.run(form);
-        render('normal');
-      };
+      if (b) b.onclick = function () { compute(); render('normal'); };
       return;
     }
 

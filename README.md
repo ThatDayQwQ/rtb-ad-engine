@@ -96,18 +96,8 @@ curl -X POST http://127.0.0.1:8080/bid -H "Content-Type: application/json" \
 
 ## 四、核心设计亮点（里程碑）
 
--  · 候选检索 **：
--  · 二价竞价（Vickrey）**：成交价 = min(胜出者出价, 次高出价 + 最小加价)，对广告主更友好。
--  · 超时 + 独立熔断 + 兜底**：总预算 1000ms（DB 800ms / Redis 200ms）；DB、Redis 各自独立熔断器（连续失败 5 次 OPEN，冷却 5s 后自愈）；任何依赖故障统一收敛到「兜底广告」，绝不返回空。
--  · Kafka 旁路三消费组**：`hourly-preagg` / `billing-recon` / `freq-antifraud` 分别做聚合、计费流水、反作弊；手动提交位点 + `processed_event` 幂等去重，保证「至少一次 + 最终只生效一次」。
-- · 竞价明细异步批量落库**：`BidDetailBuffer` 使用本地有界队列（容量 1 万，攒 500 条 **或** 200ms 触发一次 `batchUpdate`）。
-
-
-
----
-
-## 五、License
-
-本项目采用 **MIT License**。详见仓库根目录的 [LICENSE](LICENSE) 文件。
-
-Copyright (c) 2026 Dzq-corder。
+- **候选检索**：
+- **二价竞价（Vickrey）**：成交价 = min(胜出者出价, 次高出价 + 最小加价)，对广告主更友好。
+- **超时 + 独立熔断 + 兜底**：总预算 1000ms（DB 800ms / Redis 200ms）；DB、Redis 各自独立熔断器（连续失败 5 次 OPEN，冷却 5s 后自愈）；任何依赖故障统一收敛到「兜底广告」，绝不返回空。
+- **Kafka 旁路三消费组**：`hourly-preagg` / `billing-recon` / `freq-antifraud` 分别做聚合、计费流水、反作弊；手动提交位点 + `processed_event` 幂等去重，保证「至少一次 + 最终只生效一次」。
+- **竞价明细异步批量落库**：`BidDetailBuffer` 使用本地有界队列（容量 1 万，攒 500 条 **或** 200ms 触发一次 `batchUpdate`）。

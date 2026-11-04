@@ -1,27 +1,28 @@
 /* =====================================================================
-   共享外壳：左侧导航 / 顶栏 / 图例 / 状态徽章 / 页面状态切换
+   共享外壳：左侧导航 / 顶栏 / 图例 / 状态徽章 / 页面状态切换 / 登录会话
    只放版式与交互，业务数据一律在 ../mock-data.js
+
+   ⚠️ 登录与账户隔离是<b>前端模拟</b>（localStorage 存会话 + 按账户过滤数据）。
+      后端目前没有登录接口、也没有归属校验，所以这类标记一律是 🔴。
    ===================================================================== */
 (function () {
   'use strict';
 
-  /* 导航：按使用者分组（方案 A）
-     广告主控制台 = 客户日常使用的三页；
-     平台工具 = 非广告主功能，供平台侧排查与演示竞价链路。
-     计划新建/编辑是二级页，不进导航。 */
+  /* 导航：按使用者分组
+     广告主控制台 = 客户日常使用，数据按登录账户过滤
+     平台工具     = 非广告主功能，可见<b>全部账户</b>的计划（二价拍卖必须跨账户竞争） */
   var NAV = [
-    { group: '广告主控制台', items: [
+    { group: '广告主控制台', scope: 'mine', items: [
       { id: 'index', href: 'index.html', label: '数据大盘' },
       { id: 'campaigns', href: 'campaigns.html', label: '广告计划管理' },
       { id: 'billing', href: 'billing.html', label: '花费与账单' }
     ]},
-    { group: '平台工具', note: '非广告主功能 · 供平台侧排查与演示', items: [
+    { group: '平台工具', note: '非广告主功能 · 可见全部账户竞价', scope: 'all', items: [
       { id: 'bid-simulator', href: 'bid-simulator.html', label: '竞价模拟台' },
       { id: 'bid-details', href: 'bid-details.html', label: '竞价明细' }
     ]}
   ];
 
-  /* 演示模式：正常 / 加载中 / 空态 / 错误态 */
   var DEMO_STATES = [
     { key: 'normal', label: '正常' },
     { key: 'loading', label: '加载中' },
@@ -34,6 +35,22 @@
     partial: { cls: 'partial', icon: '🟡', label: '部分实现' },
     mock:    { cls: 'mock',    icon: '🔴', label: 'Mock 占位' }
   };
+
+  /* ---------------- 会话（前端模拟） ---------------- */
+  function session() {
+    try {
+      var raw = localStorage.getItem(window.MOCK.SESSION_KEY);
+      if (!raw) return null;
+      var u = JSON.parse(raw);
+      return (u && u.id) ? u : null;
+    } catch (e) { return null; }
+  }
+  function setSession(u) {
+    try { localStorage.setItem(window.MOCK.SESSION_KEY, JSON.stringify(u)); } catch (e) {}
+  }
+  function clearSession() {
+    try { localStorage.removeItem(window.MOCK.SESSION_KEY); } catch (e) {}
+  }
 
   /* ---------------- 工具 ---------------- */
   function esc(s) {
@@ -55,7 +72,6 @@
     return Number(v).toFixed(d === undefined ? 2 : d) + '%';
   }
 
-  /* 状态徽章：hover 用一句业务话说明这个功能现在能不能用 */
   function badge(kind, tip, text) {
     var m = ST[kind] || ST.mock;
     var t = tip ? ' data-ev="' + esc(tip) + '"' : '';
@@ -76,6 +92,14 @@
       badge('mock', '后端暂无该接口或数据，页面为演示') +
       '<span class="rt-hint">演示数据</span>' +
       '</div>';
+  }
+
+  /* 整块横幅：说明某一区域/整页的功能状态 */
+  function banner(kind, html) {
+    var m = ST[kind] || ST.mock;
+    var cls = kind === 'done' ? 'info' : (kind === 'partial' ? 'partial' : 'mock');
+    return '<div class="rt-statebar ' + cls + '"><span style="font-size:14px">' + m.icon + '</span>' +
+      '<b>' + m.label + '</b><span>' + html + '</span></div>';
   }
 
   /* ---------------- 页面状态占位 ---------------- */
@@ -132,8 +156,24 @@
       esc(text) + '</td></tr>';
   }
 
+  /* 账户标签：竞价页用它标出「哪些候选是我的」 */
+  function accountChip(advId, mineId) {
+    var a = window.MOCK.accountOf(advId);
+    var isMine = mineId && advId === mineId;
+    return '<span class="rt-acct' + (isMine ? ' mine' : '') + '" style="--ac:' + a.color + '">' +
+      (isMine ? '我的 · ' : '') + esc(a.name) + '</span>';
+  }
+
   /* ---------------- 外壳渲染 ---------------- */
   function boot(cfg) {
+    /* 登录守卫：除 login.html 外都要有会话 */
+    var me = session();
+    if (cfg.auth !== 'none' && !me) {
+      location.replace('login.html');
+      return false;
+    }
+    RT._me = me;
+
     var page = cfg.page;
     var states = (cfg.states && cfg.states.length) ? cfg.states
       : DEMO_STATES.map(function (s) { return s.key; });
@@ -141,7 +181,6 @@
     var side = '';
     NAV.forEach(function (g) {
       side += '<div class="rt-nav-group">' + esc(g.group) + '</div>';
-      /* 「平台工具」分组下加一行定位说明，标清这不是广告主的功能 */
       if (g.note) side += '<div class="rt-nav-note">' + esc(g.note) + '</div>';
       g.items.forEach(function (it) {
         side += '<a class="rt-nav-item' + (it.id === page ? ' on' : '') + '" href="' + it.href + '">' +
@@ -152,12 +191,16 @@
 
     var opts = DEMO_STATES.filter(function (s) { return states.indexOf(s.key) >= 0; })
       .map(function (s) { return '<option value="' + s.key + '">' + s.label + '</option>'; }).join('');
+    var acctHtml = me
+      ? '<span class="rt-acct mine" style="--ac:' + me.color + '">' + esc(me.name) + '</span>' +
+        '<button class="rt-btn sm" id="rt-switch">切换账户</button>' +
+        '<button class="rt-btn sm" id="rt-logout">退出</button>'
+      : '';
     document.getElementById('topbar').innerHTML =
       '<div class="rt-crumb">' + esc(cfg.crumb || '') + ' <b>' + esc(cfg.title || '') + '</b></div>' +
-      '<div class="rt-top-right">' +
+      '<div class="rt-top-right">' + acctHtml +
         '<span class="rt-hint">演示模式</span>' +
         '<select class="rt-sel" id="rt-demo-sel" style="width:104px;height:28px">' + opts + '</select>' +
-        '<span class="rt-badge plain">优化师 · 演示账户</span>' +
       '</div>';
 
     var host = document.getElementById(cfg.mount || 'page');
@@ -167,9 +210,47 @@
     var sel = document.getElementById('rt-demo-sel');
     if (sel) sel.addEventListener('change', function () { apply(sel.value); });
 
+    var sw = document.getElementById('rt-switch');
+    if (sw) sw.onclick = openSwitcher;
+    var lo = document.getElementById('rt-logout');
+    if (lo) lo.onclick = function () {
+      modal('<span class="rt-modal-t">退出登录</span>',
+        '<div class="rt-hint">退出后需要重新登录才能查看该账户的计划与消耗数据。</div>',
+        '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
+        '<button class="rt-btn pri" onclick="RT.logout()">确认退出</button>');
+    };
+
     RT._cfg = cfg; RT._started = true;
     apply(states.indexOf('normal') >= 0 ? 'normal' : states[0]);
+    return true;
   }
+
+  /* 切换账户：演示用，直接换会话并重载当前页 */
+  function openSwitcher() {
+    var list = window.MOCK.ACCOUNTS.map(function (a) {
+      var cur = RT._me && RT._me.id === a.id;
+      return '<button class="rt-acct-pick' + (cur ? ' on' : '') + '" data-switch="' + a.id + '" style="--ac:' + a.color + '">' +
+        '<span class="rt-acct-dot"></span><b>' + esc(a.name) + '</b>' +
+        '<span class="rt-hint">' + esc(a.phone) + ' · ' + esc(a.industry) + '</span>' +
+        (cur ? '<span class="rt-badge info">当前</span>' : '') +
+        '</button>';
+    }).join('');
+    modal('<span class="rt-modal-t">切换演示账户</span>' + badge('mock', '后端无登录接口，切换为前端模拟'),
+      '<div class="rt-hint mb12">不同账户只能看到<b>自己的</b>广告计划与消耗；' +
+      '「平台工具」下的竞价页则能看到<b>全部账户</b>的计划参与同一场竞拍。</div>' + list +
+      '<div class="rt-hint mt12">演示密码统一 123456。</div>',
+      '<button class="rt-btn" onclick="RT.closeModal()">取消</button>');
+    document.querySelectorAll('[data-switch]').forEach(function (b) {
+      b.onclick = function () {
+        var id = Number(b.dataset.switch);
+        var a = window.MOCK.accountOf(id);
+        setSession({ id: a.id, name: a.name, color: a.color, phone: a.phone });
+        location.reload();
+      };
+    });
+  }
+
+  function logout() { clearSession(); location.href = 'login.html'; }
 
   var STATE_META = {
     loading: { cls: 'load',  html: '<span class="rt-spin"></span><span>正在加载数据…</span>' },
@@ -189,6 +270,8 @@
   }
 
   function onState(fn) {
+    /* boot 可能因未登录而提前返回（跳转登录页），此时不注册 */
+    if (!RT._cfg) return;
     RT._cfg.onState = fn;
     if (RT._started && RT._cur) fn(RT._cur);
   }
@@ -240,13 +323,16 @@
   window.RT = {
     NAV: NAV, DEMO_STATES: DEMO_STATES, ST: ST,
     esc: esc, num: num, int: int, money: money, pct: pct,
-    badge: badge, tag: tag, legend: legend,
+    badge: badge, tag: tag, legend: legend, banner: banner, accountChip: accountChip,
     boot: boot, apply: apply, onState: onState,
     is: function (s) { return RT._cur === s; },
+    session: session, setSession: setSession, clearSession: clearSession,
+    me: function () { return RT._me || session(); },
+    logout: logout, openSwitcher: openSwitcher,
     skeleton: skeleton, skeletonBars: skeletonBars,
     emptyBox: emptyBox, errBox: errBox, emptyRow: emptyRow, errRow: errRow,
     toast: toast, modal: modal, closeModal: closeModal,
-    _cfg: null, _cur: null, _started: false
+    _cfg: null, _cur: null, _started: false, _me: null
   };
 
   document.addEventListener('DOMContentLoaded', function () {

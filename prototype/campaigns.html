@@ -45,10 +45,12 @@
 <script>
 (function () {
   'use strict';
-  var M = window.MOCK, C = M.CAMPAIGNS;
+  var M = window.MOCK;
   var view = { tab: 'all', kw: '', page: 1, size: 8 };
+  var mine = [];   /* 当前账户的计划，boot 后填充 */
 
-  RT.boot({ page: 'campaigns', title: '广告计划管理', crumb: '广告主控制台 /', mount: 'page' });
+  if (RT.boot({ page: 'campaigns', title: '广告计划管理', crumb: '广告主控制台 /', mount: 'page' }) === false) return;
+  mine = M.CAMPAIGNS.forAccount(RT.me().id);
   RT.onState(render);
 
   function pill(s) {
@@ -57,7 +59,7 @@
   }
 
   function filtered() {
-    return C.rows.filter(function (r) {
+    return mine.filter(function (r) {
       if (view.tab !== 'all' && String(r.status) !== view.tab) return false;
       if (view.kw && r.name.indexOf(view.kw) < 0 && String(r.id).indexOf(view.kw) < 0) return false;
       return true;
@@ -93,8 +95,8 @@
     var pages = Math.max(1, Math.ceil(rows.length / view.size));
     if (view.page > pages) view.page = pages;
     var pageRows = rows.slice((view.page - 1) * view.size, view.page * view.size);
-    var cnt = { all: C.rows.length, '1': 0, '2': 0, '3': 0 };
-    C.rows.forEach(function (r) { cnt[String(r.status)]++; });
+    var cnt = { all: mine.length, '1': 0, '2': 0, '3': 0 };
+    mine.forEach(function (r) { cnt[String(r.status)]++; });
 
     var tabs = '<div class="tabs">' + ['all', '1', '2', '3'].map(function (k) {
       var label = k === 'all' ? '全部' : M.AD_STATUS[+k].label;
@@ -134,7 +136,6 @@
     var kw = document.getElementById('f-kw');
     if (kw) {
       kw.oninput = function () { view.kw = kw.value.trim(); view.page = 1; repaint(kw.value.trim()); };
-      kw.focus(); kw.setSelectionRange(view.kw.length, view.kw.length);
     }
     var rs = document.getElementById('btn-reset');
     if (rs) rs.onclick = function () { view = { tab: 'all', kw: '', page: 1, size: 8 }; repaint(); };
@@ -144,7 +145,7 @@
     document.querySelectorAll('[data-toggle]').forEach(function (a) {
       a.onclick = function () {
         var id = a.dataset.toggle;
-        var r = C.rows.filter(function (x) { return String(x.id) === id; })[0];
+        var r = mine.filter(function (x) { return String(x.id) === id; })[0];
         if (r.status === 3) { RT.toast('该计划今日预算已用完，暂不支持手动开启'); return; }
         RT.toast(r.status === 1 ? '演示：已暂停计划 ' + id : '演示：已开启计划 ' + id);
       };
@@ -152,34 +153,45 @@
     document.querySelectorAll('[data-del]').forEach(function (a) {
       a.onclick = function () {
         var id = a.dataset.del;
-        RT.modal('删除计划 ' + id,
+        RT.modal('<span class="rt-modal-t">删除计划 ' + RT.esc(id) + '</span>',
           '<div class="rt-alert err"><b>删除后不可恢复</b><span>该计划的投放数据与定向条件会一并删除。</span></div>',
           '<button class="rt-btn" onclick="RT.closeModal()">取消</button>' +
-          '<button class="rt-btn pri" onclick="(function(){RT.toast(\'演示：不产生真实删除\');RT.closeModal();})()">确认删除</button>');
+          '<button class="rt-btn pri" onclick="RT.toast(\'演示：不产生真实删除\');RT.closeModal()">确认删除</button>');
       };
     });
   }
 
-  var keep = null;
+  var keepKw;
   function repaint(kwVal) {
-    keep = kwVal;
+    keepKw = kwVal;
     var slot = document.getElementById('list-slot');
     if (!slot) return;
     slot.innerHTML = table();
     bind();
-    if (keep !== null && keep !== undefined) {
+    if (keepKw !== undefined) {
       var k = document.getElementById('f-kw');
-      if (k) { k.value = keep; k.focus(); k.setSelectionRange(keep.length, keep.length); }
+      if (k) { k.value = keepKw; k.focus(); k.setSelectionRange(keepKw.length, keepKw.length); }
     }
   }
 
   function normal() {
-    return '<div class="rt-card">' +
-      '<div class="rt-card-h"><span class="rt-card-t">我的广告计划</span>' +
-      RT.badge('done', '计划的新建、查询、编辑、删除、暂停/开启后端均已提供接口') +
-      '<span class="rt-card-tools rt-hint">消耗 / 展现 / 点击三列为演示数据</span></div>' +
-      '<div class="rt-card-b"><div id="list-slot">' + table() + '</div></div></div>' +
-      '<div class="rt-hint mt16">点击计划名称可进入编辑页；新建与编辑为二级页面，不单独占用左侧导航。</div>';
+    var me = RT.me();
+    var other = M.ACCOUNTS.filter(function (a) { return a.id !== me.id; })[0];
+    return '<div class="sp-b mb12">' +
+        '<div><span style="font-size:14px;font-weight:600">' + RT.esc(me.name) + ' 的广告计划</span>' +
+          RT.badge('mock', '后端无登录接口与归属校验，此处按账户过滤为前端模拟') + '</div>' +
+      '</div>' +
+
+      '<div class="rt-card">' +
+        '<div class="rt-card-h"><span class="rt-card-t">我的广告计划</span>' +
+        RT.badge('done', '计划的新建、查询、编辑、删除、暂停/开启后端均已提供接口') +
+        '<span class="rt-card-tools rt-hint">消耗 / 展现 / 点击三列为演示数据</span></div>' +
+        '<div class="rt-card-b"><div id="list-slot">' + table() + '</div></div></div>' +
+
+      '<div class="rt-hint mt16">共 ' + mine.length + ' 个计划属于当前账户；' +
+      (other ? '另一个账户「' + RT.esc(other.name) + '」有 ' + M.CAMPAIGNS.forAccount(other.id).length + ' 个计划，' +
+        '两个账户的计划<b>不在同一列表中出现</b>，但会<b>在同一场竞价里互相竞争</b>——后者可在「平台工具 · 竞价模拟台」验证。' : '') +
+      ' 点击计划名称进入编辑页，新建与编辑为二级页面，不单独占用左侧导航。</div>';
   }
 
   function render(state) {
@@ -193,7 +205,7 @@
     }
 
     if (state === 'empty') {
-      host.innerHTML = RT.emptyBox('还没有创建广告计划',
+      host.innerHTML = RT.emptyBox('这个账户还没有创建广告计划',
         '新建计划时需要设置投放人群与出价，保存后即可参与实时竞价。',
         '新建第一个计划', 'btn-new');
       var b = document.getElementById('btn-new');
@@ -210,7 +222,7 @@
     }
 
     host.innerHTML = normal();
-    repaint(null);
+    repaint();
   }
 })();
 </script>

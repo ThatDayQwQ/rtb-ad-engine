@@ -9,10 +9,11 @@
 <script src="mock-data.js"></script>
 <script src="assets/app.js"></script>
 <style>
-  .filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
+  .filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) auto; gap: 10px; align-items: end; }
   @media (max-width: 1100px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   .fl { font-size: 12px; color: var(--ink-2); margin-bottom: 4px; }
   .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
+  tr.mine td { background: #f7faff; }
 </style>
 </head>
 <body class="rt-boot">
@@ -38,7 +39,7 @@
 (function () {
   'use strict';
   var M = window.MOCK, D = M.BID_DETAILS;
-  var filter = { range: '1h', adId: '', slot: '', result: '' };
+  var filter = { range: '1h', adId: '', slot: '', result: '', acct: '' };
 
   RT.boot({ page: 'bid-details', title: '竞价明细', crumb: '平台工具 /', mount: 'page' });
   RT.onState(render);
@@ -48,7 +49,6 @@
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
       p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
   }
-
   function slotName(code) {
     var s = M.SLOT_CODES.filter(function (x) { return x.code === code; })[0];
     return s ? s.name : code;
@@ -59,20 +59,20 @@
       if (filter.adId && String(r.adId || '').indexOf(filter.adId) < 0) return false;
       if (filter.slot && r.slotCode !== filter.slot) return false;
       if (filter.result && r.result !== filter.result) return false;
+      if (filter.acct && String(r.advertiserId) !== filter.acct) return false;
       return true;
     });
   }
 
   function resultTag(r) {
-    if (r.result === 'win') return RT.tag('竞得', 'done');
-    if (r.fallback || r.hasAd === 0) return RT.tag('保底', 'info');
-    return RT.tag('未获得', 'plain');
+    return r.result === 'win' ? RT.tag('竞得', 'done') : RT.tag('保底', 'info');
   }
 
   function table() {
     var list = rows();
+    var myId = RT.me() ? RT.me().id : null;
     var body = list.length ? list.map(function (r) {
-      return '<tr>' +
+      return '<tr class="' + (myId && r.advertiserId === myId ? 'mine' : '') + '">' +
         '<td class="mono">' + fmtTime(r.bidAt) + '</td>' +
         '<td class="mono">' + RT.esc(r.requestId.slice(0, 12)) + '…</td>' +
         '<td>' + RT.esc(slotName(r.slotCode)) + '</td>' +
@@ -80,11 +80,13 @@
         '<td class="n rt-num">' + r.age + '</td>' +
         '<td>' + (r.gender === 1 ? '男' : '女') + '</td>' +
         '<td class="n rt-num">' + RT.int(r.candidateCnt) + '</td>' +
-        '<td class="n rt-num">' + RT.int(r.matchCnt) + '</td>' +
         '<td>' + resultTag(r) + '</td>' +
-        '<td>' + (r.adId ? RT.esc(String(r.adId)) : '—') + '</td>' +
+        '<td class="rt-num">' + (r.adId === null ? '—' : r.adId) + '</td>' +
+        '<td>' + (r.advertiserId === 0
+          ? '<span class="rt-badge plain">系统保底</span>'
+          : RT.accountChip(r.advertiserId, myId)) + '</td>' +
         '<td class="n rt-num">' + (r.winBid === null ? '—' : RT.money(r.winBid, 4)) + '</td>' +
-        '<td class="n rt-num">' + (r.payPrice === null ? '—' : '<b>' + RT.money(r.payPrice, 4) + '</b>') + '</td>' +
+        '<td class="n rt-num">' + (r.payPrice === null ? '不扣费' : '<b>' + RT.money(r.payPrice, 4) + '</b>') + '</td>' +
         '<td class="n rt-num">' + RT.int(r.costMs) + ' ms</td>' +
         '</tr>';
     }).join('') : RT.emptyRow(D.columns.length, '没有符合条件的竞价记录', '调整筛选条件后重试');
@@ -93,8 +95,10 @@
       D.columns.map(function (c) {
         return '<th class="' + (c.n ? 'n' : '') + '">' + RT.esc(c.label) + '</th>';
       }).join('') + '</tr></thead><tbody>' + body + '</tbody></table></div>' +
-      '<div class="rt-card-b" style="font-size:12px;color:var(--ink-2)">共 <b class="rt-num">' +
-      list.length + '</b> 条记录</div>';
+      '<div class="rt-card-b" style="display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)">' +
+        '<span>共 <b class="rt-num">' + list.length + '</b> 条记录，来自全部账户</span>' +
+        '<span style="margin-left:auto" class="rt-hint">高亮行为当前登录账户「' +
+        RT.esc(RT.me() ? RT.me().name : '') + '」胜出或参与的记录</span></div>';
   }
 
   function filters() {
@@ -102,12 +106,18 @@
       return '<option value="' + s.code + '"' + (filter.slot === s.code ? ' selected' : '') + '>' +
         RT.esc(s.name) + '</option>';
     }).join('');
+    var acctOpts = M.ACCOUNTS.map(function (a) {
+      return '<option value="' + a.id + '"' + (filter.acct === String(a.id) ? ' selected' : '') + '>' +
+        RT.esc(a.name) + '</option>';
+    }).join('');
     return '<div class="rt-card mb16"><div class="rt-card-b"><div class="filters">' +
       '<div><div class="fl">时间范围</div><select class="rt-sel" id="f-range">' +
         '<option value="1h"' + (filter.range === '1h' ? ' selected' : '') + '>最近 1 小时</option>' +
         '<option value="6h"' + (filter.range === '6h' ? ' selected' : '') + '>最近 6 小时</option>' +
         '<option value="1d"' + (filter.range === '1d' ? ' selected' : '') + '>最近 1 天</option>' +
-      '</select></div></div>' +
+      '</select></div>' +
+      '<div><div class="fl">归属账户</div><select class="rt-sel" id="f-acct">' +
+        '<option value="">全部账户</option>' + acctOpts + '</select></div>' +
       '<div><div class="fl">计划 ID</div><input class="rt-in" id="f-adid" placeholder="输入计划 ID" value="' + RT.esc(filter.adId) + '"></div>' +
       '<div><div class="fl">广告位</div><select class="rt-sel" id="f-slot"><option value="">全部广告位</option>' + slotOpts + '</select></div>' +
       '<div><div class="fl">竞价结果</div><select class="rt-sel" id="f-result">' +
@@ -120,22 +130,30 @@
   }
 
   function normal() {
+    var byAcct = {};
+    D.rows.forEach(function (r) { byAcct[r.accountName] = (byAcct[r.accountName] || 0) + 1; });
+    var dist = Object.keys(byAcct).map(function (k) { return k + ' ' + byAcct[k] + ' 次'; }).join(' · ');
+
     return '<div class="rt-alert info mb16"><b>这是做什么的 · 给谁用的</b><span>' +
       '本页属于<b>平台工具</b>，不是广告主功能：逐条竞价请求的原始日志供平台运营与技术支持排查问题使用。' +
-      '广告主侧的对应能力是<b>花费与账单</b>里的扣费流水与汇总消耗 —— 广告主关心「我的计划花了多少」，' +
-      '平台侧才需要「这一次请求发生了什么」。</span></div>' +
+      '广告主侧的对应能力是<b>花费与账单</b>里的扣费流水与汇总消耗。' +
+      '因此这里的记录<b>包含全部账户</b>——可以看到两个账户各自赢下了多少次竞价。</span></div>' +
+
       '<div class="rt-card mb16">' +
         '<div class="rt-card-h"><span class="rt-card-t">竞价明细</span>' +
         RT.badge('partial', '每次竞价都已记录到明细表，但目前还缺一个查询接口，页面数据为演示值') +
-        '<span class="rt-card-tools rt-hint">提示：可按计划、广告位、竞价结果筛选</span></div>' +
+        '<span class="rt-card-tools rt-hint">胜出分布：' + RT.esc(dist) + '</span></div>' +
         '<div class="rt-card-b tight">' + table() + '</div></div>' +
-      '<div class="rt-hint">「匹配计划数」是系统按人群条件找出的候选计划数量，「符合定向数」是这些计划中真正符合定向条件的数量；' +
-      '「保底」表示本次未匹配到合适广告，返回了保底广告且不计费。</div>';
+
+      '<div class="rt-hint">「匹配计划数」是系统跨全部账户按人群条件找出的候选计划数量；' +
+      '「保底」表示本次没有任何在投计划命中该人群，返回保底广告且不扣费。' +
+      '注意「归属账户」这一列<b>同时出现两个账户名</b>——广告主在「广告计划管理」里是看不到对方计划的。</div>';
   }
 
   function bind() {
     var run = function () {
       filter.range = (document.getElementById('f-range') || {}).value || '1h';
+      filter.acct = (document.getElementById('f-acct') || {}).value || '';
       filter.adId = ((document.getElementById('f-adid') || {}).value || '').trim();
       filter.slot = (document.getElementById('f-slot') || {}).value || '';
       filter.result = (document.getElementById('f-result') || {}).value || '';
@@ -144,7 +162,7 @@
     };
     var b = document.getElementById('btn-query');
     if (b) b.onclick = run;
-    ['f-slot', 'f-result', 'f-range'].forEach(function (id) {
+    ['f-slot', 'f-result', 'f-range', 'f-acct'].forEach(function (id) {
       var e = document.getElementById(id);
       if (e) e.onchange = run;
     });

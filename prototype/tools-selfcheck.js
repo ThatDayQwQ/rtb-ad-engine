@@ -13,7 +13,7 @@ const vm = require('vm');
 
 const ROOT = __dirname;
 const PAGES = [
-  'index.html', 'campaigns.html', 'campaign-form.html',
+  'index.html', 'campaigns.html', 'campaign-form.html', 'login.html',
   'bid-simulator.html', 'bid-details.html', 'billing.html'
 ];
 
@@ -75,7 +75,7 @@ const MOCK_KEYS = Object.keys(sandbox.window.MOCK || {});
 const RT_OK = ['boot', 'apply', 'is', 'state', 'onState', 'esc', 'num', 'int', 'money', 'yuan',
   'pct', 'dash', 'badge', 'tag', 'dot', 'head', 'legend', 'banner', 'skeleton', 'skeletonBars',
   'emptyBox', 'errBox', 'permBox', 'emptyRow', 'errRow', 'modal', 'closeModal', 'toast',
-  'copy', 'kv', 'json', 'NAV', 'DEMO_STATES', 'ST', 'tw', '_cfg', '_cur', '_started', '_states'];
+  'copy', 'kv', 'json', 'me', 'session', 'setSession', 'clearSession', 'openSwitcher', 'accountChip', 'logout', 'NAV', 'DEMO_STATES', 'ST', 'tw', '_cfg', '_cur', '_started', '_states'];
 
 const SKELETON = [
   ['assets/app.css', new RegExp('assets/app[.]css')],
@@ -102,13 +102,14 @@ for (const page of PAGES) {
   });
 
   /* 2 骨架 */
-  SKELETON.forEach(([n, re]) => { if (!re.test(html)) bad(page, '缺少骨架要素: ' + n); });
+  const STANDALONE = page === 'login.html';
+  SKELETON.forEach(([n, re]) => { if (!STANDALONE && !re.test(html)) bad(page, '缺少骨架要素: ' + n); });
 
   /* 3 boot + 渲染注册 */
-  if (!new RegExp('RT[.]boot[ (]').test(html)) bad(page, '未调用 RT.boot');
+  if (!STANDALONE && !new RegExp('RT[.]boot[ (]').test(html)) bad(page, '未调用 RT.boot');
   const bootHasHandler = new RegExp('RT[.]boot[(][{].{0,1500}?onState[ ]*:', 's').test(html);
   const registers = new RegExp('RT[.]onState[ ]*[(]').test(html);
-  if (!bootHasHandler && !registers) bad(page, '既没在 boot 传 onState，也没调 RT.onState —— 首屏会空白');
+  if (!STANDALONE && !bootHasHandler && !registers) bad(page, '既没在 boot 传 onState，也没调 RT.onState —— 首屏会空白');
 
   /* 4 引用真实性 + 5 可见文案禁词（扫描内联脚本里的字符串字面量） */
   inline.forEach(code => {

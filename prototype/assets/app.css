@@ -41,7 +41,7 @@
   --shadow: 0 1px 2px rgba(29, 33, 41, .05);
   --shadow-pop: 0 6px 24px rgba(29, 33, 41, .12);
 
-  --side-w: 208px;
+  --side-w: 236px;
   --top-h: 52px;
 }
 
@@ -83,17 +83,18 @@ html, body {
   color: #fff; font-size: 12px; font-weight: 700;
   display: flex; align-items: center; justify-content: center;
 }
-.rt-brand-name { font-size: 14px; font-weight: 600; letter-spacing: .2px; }
-.rt-brand-sub { font-size: 10px; color: var(--ink-3); margin-top: -2px; }
+.rt-brand-name { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+.rt-brand-sub { font-size: 11px; color: var(--ink-3); margin-top: -2px; }
 
 .rt-nav { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
-.rt-nav-group { padding: 12px 16px 4px; font-size: 11px; color: var(--ink-3); letter-spacing: .6px; }
-.rt-nav-note { padding: 0 16px 4px; font-size: 10px; color: var(--ink-4); line-height: 1.5; }
+.rt-nav-group { padding: 12px 16px 5px; font-size: 12px; font-weight: 700; color: var(--ink); letter-spacing: .3px; }
+.rt-nav-group:not(:first-child) { margin-top: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.rt-nav-note { padding: 0 16px 6px; font-size: 10.5px; color: var(--ink-4); line-height: 1.4; white-space: nowrap; }
 .rt-nav-item {
   display: flex; align-items: center; gap: 8px;
-  margin: 1px 8px; padding: 7px 8px;
+  margin: 2px 8px; padding: 9px 10px;
   border-radius: var(--r-sm); color: var(--ink-2);
-  text-decoration: none; font-size: 13px;
+  text-decoration: none; font-size: 14px;
 }
 .rt-nav-item:hover { background: #f4f6fa; color: var(--ink); }
 .rt-nav-item.on { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
@@ -388,3 +389,58 @@ body.tw-off #rt-offline-tip { display: block; }
   .rt-main { margin-left: 0; }
   .rt-card { break-inside: avoid; }
 }
+
+/* =====================================================================
+   多账户：账户标签 / 切换器 / 登录页
+   ===================================================================== */
+.rt-acct {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 21px; padding: 0 8px; border-radius: 11px;
+  font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  color: var(--ac, #2b5ce6);
+  background: color-mix(in srgb, var(--ac, #2b5ce6) 10%, #fff);
+  border: 1px solid color-mix(in srgb, var(--ac, #2b5ce6) 28%, #fff);
+}
+.rt-acct.mine { font-weight: 600; }
+.rt-acct-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ac, #2b5ce6); flex: none; }
+/* 不支持 color-mix 的浏览器退化到中性底色 */
+@supports not (background: color-mix(in srgb, red 10%, #fff)) {
+  .rt-acct { background: #f4f6fa; border-color: var(--line); color: var(--ink-2); }
+}
+
+.rt-acct-pick {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 11px 13px; margin-bottom: 8px; text-align: left;
+  border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer;
+}
+.rt-acct-pick:hover { border-color: var(--ac, #2b5ce6); background: #fafbff; }
+.rt-acct-pick.on { border-color: var(--ac, #2b5ce6); background: color-mix(in srgb, var(--ac, #2b5ce6) 7%, #fff); }
+.rt-acct-pick b { font-size: 13px; }
+.rt-acct-pick .rt-hint { margin-left: auto; text-align: right; }
+
+/* 登录页：无侧栏外壳，独立全屏布局 */
+.rt-login-wrap {
+  min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) 420px;
+}
+@media (max-width: 980px) { .rt-login-wrap { grid-template-columns: minmax(0, 1fr); } }
+.rt-login-hero {
+  background: linear-gradient(140deg, #15265c 0%, #2b5ce6 60%, #4a72ff 100%);
+  color: #fff; padding: 48px 44px; display: flex; flex-direction: column; justify-content: center;
+}
+.rt-login-hero h1 { font-size: 27px; font-weight: 600; margin: 0 0 12px; letter-spacing: .3px; }
+.rt-login-hero p { margin: 0 0 26px; font-size: 13px; line-height: 1.85; color: rgba(255,255,255,.86); max-width: 520px; }
+.rt-login-feat { display: flex; flex-direction: column; gap: 13px; }
+.rt-login-feat div { display: flex; gap: 10px; align-items: flex-start; font-size: 12.5px; color: rgba(255,255,255,.9); line-height: 1.7; }
+.rt-login-feat i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.6); margin-top: 7px; flex: none; }
+.rt-login-panel { padding: 46px 40px; display: flex; flex-direction: column; justify-content: center; background: #fff; }
+.rt-login-panel h2 { font-size: 19px; font-weight: 600; margin: 0 0 4px; }
+.rt-login-sub { font-size: 12.5px; color: var(--ink-3); margin-bottom: 22px; }
+.rt-demo-accts { display: grid; gap: 8px; margin-top: 20px; }
+.rt-demo-acct {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px dashed var(--line-strong); border-radius: 6px; cursor: pointer; background: #fafbfc;
+}
+.rt-demo-acct:hover { border-color: var(--ac, #2b5ce6); border-style: solid; background: #fff; }
+.rt-demo-acct .nm { font-size: 12.5px; font-weight: 600; }
+.rt-demo-acct .ph { font-size: 11.5px; color: var(--ink-3); }
+.rt-demo-acct .go { margin-left: auto; font-size: 11.5px; color: var(--brand); white-space: nowrap; }
