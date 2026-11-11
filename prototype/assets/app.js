@@ -20,6 +20,9 @@
     { group: '平台工具', note: '非广告主功能 · 可见全部账户竞价', scope: 'all', items: [
       { id: 'bid-simulator', href: 'bid-simulator.html', label: '竞价模拟台' },
       { id: 'bid-details', href: 'bid-details.html', label: '竞价明细' }
+    ]},
+    { group: '演示界面', note: '运维 / 面试演示视角 · 非客户功能', scope: 'all', items: [
+      { id: 'kafka', href: 'kafka.html', label: 'Kafka 旁路演练' }
     ]}
   ];
 

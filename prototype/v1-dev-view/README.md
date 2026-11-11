@@ -173,7 +173,7 @@
 | `TABLES` | 7 张表关键字段与索引 | `sql/all-schema.sql` |
 | `APIS` | 23 条接口（现有 14 + 建议 9） | requirements §7 |
 | `ERRORS` | 错误码字典 | `GlobalExceptionHandler:44-91` |
-| `SEED` | **按 `sql/seed-demo.sql` 取模公式在内存复现的 200 条广告 + 定向三元组 + 速查表** | `seed-demo.sql:54-56,75,83,91,99` + `docs/verify_seed_demo_distribution.py` |
+| `SEED` | **按 `sql/seed-demo.sql` 取模公式在内存复现的 200 条广告 + 定向三元组 + 速查表** | `seed-demo.sql:54-56,75,83,91,99`（按取模公式在内存复现） |
 | `ADS` `AD_DETAIL` | 管理端列表与详情 | `entity/Ad.java` 10 字段 + `listTargetsByAdId` |
 | `BID_SCENARIOS` | 7 个失败出口 + 1 个 400 的 mock 响应 | `BidService:139-258`、`bench_fallback.py` S1–S4 |
 | `BID_LOG` `BILLING` `HOURLY` `BUDGET` `KAFKA` `RECON` | 各表结构的演示数据行 | 对应 DDL 列 |

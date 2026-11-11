@@ -14,8 +14,13 @@ const vm = require('vm');
 const ROOT = __dirname;
 const PAGES = [
   'index.html', 'campaigns.html', 'campaign-form.html', 'login.html',
-  'bid-simulator.html', 'bid-details.html', 'billing.html'
+  'bid-simulator.html', 'bid-details.html', 'billing.html', 'kafka.html'
 ];
+
+/* 「演示界面」分组是运维 / 面试演示视角，接口名与字段名是页面内容本身。
+   BANNED（requirements-v2-commercial.md §8）约束的是广告主客户页，故仅对这组页豁免禁词检查；
+   语法 / 骨架 / 渲染注册 / RT 与 MOCK 引用真实性 / 占位文案等检查照常执行。 */
+const BANNED_EXEMPT_PAGES = ['kafka.html'];
 
 /* 界面可见文案禁止出现的技术名词（docs/requirements-v2-commercial.md §8） */
 const BANNED = [
@@ -122,7 +127,8 @@ for (const page of PAGES) {
     /* 字符串字面量视为将呈现在界面上的文案：只查中文业务措辞禁词 */
     const strings = [...code.matchAll(new RegExp("(['\"])((?:(?!\\1)[^\\\\]|\\\\.)*?)\\1", 'g'))]
       .map(m => m[2]).join('\u0000');
-    const jsHits = BANNED.filter(w => new RegExp('[\u4e00-\u9fa5]').test(w) && strings.includes(w));
+    const jsHits = BANNED_EXEMPT_PAGES.includes(page) ? []
+      : BANNED.filter(w => new RegExp('[\u4e00-\u9fa5]').test(w) && strings.includes(w));
     if (jsHits.length) bad(page, '界面文案（脚本字面量）出现技术禁词: ' + jsHits.join(', '));
     if (new RegExp('[ ]P9[059][^"]{0,8}[0-9]+([.][0-9]+)?[ ]?(ms|毫秒)').test(strings)) {
       bad(page, '疑似编造分位耗时数值');
@@ -131,7 +137,7 @@ for (const page of PAGES) {
 
   /* 6 禁词（静态可见文案） */
   const vis = visibleText(html);
-  const hits = BANNED.filter(w => vis.includes(w));
+  const hits = BANNED_EXEMPT_PAGES.includes(page) ? [] : BANNED.filter(w => vis.includes(w));
   if (hits.length) bad(page, '可见文案出现技术禁词: ' + hits.join(', '));
 
   /* 7 占位与伪造 */

@@ -1,7 +1,5 @@
 package com.rtb.common.breaker;
 
-import com.rtb.common.CircuitBreaker;
-
 /**
  * 本地熔断门：包装项目早期自写的 {@link CircuitBreaker}，<b>保留作对照基线</b>。
  *

@@ -228,6 +228,15 @@ html, body {
 .rt-lnk:hover { text-decoration: underline; }
 .rt-lnk.dis { color: var(--ink-4); cursor: not-allowed; text-decoration: none; }
 
+/* 投放控制按钮：状态切换专用，形状与颜色都区别于文字链接类操作，防误点 */
+.rt-btn.tgl { height: 24px; padding: 0 10px; font-size: 12px; min-width: 52px; }
+.rt-btn.tgl-pause { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
+.rt-btn.tgl-pause:hover { border-color: var(--warn); color: var(--warn); background: var(--warn-bg); }
+.rt-btn.tgl-on { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+.rt-btn.tgl-on:hover { border-color: var(--ok); color: var(--ok); background: var(--ok-bg); }
+.rt-btn.tgl-off { color: var(--ink-4); background: #f4f6fa; cursor: not-allowed; }
+.rt-btn.tgl-off:hover { border-color: var(--line-strong); color: var(--ink-4); background: #f4f6fa; }
+
 .rt-seg { display: inline-flex; background: #f4f6fa; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 2px; gap: 2px; }
 .rt-seg button {
   height: 24px; padding: 0 11px; border: 0; background: transparent; border-radius: 3px;

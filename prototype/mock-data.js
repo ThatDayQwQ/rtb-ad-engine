@@ -388,6 +388,38 @@
       st: 'partial', why: '扣费流水已落库，缺查询接口' }
   ];
 
+  /* ---------- N. Kafka 旁路演练（三个真实接口，数值 MOCK） ----------
+     接口路径 / groupId / topic / 分区数 / 字段结构：REAL
+       · ConsumerAdminController: pause / resume / lag
+       · @KafkaListener(groupId=...) 三个组
+       · application.yml: rtb.kafka.topic=bid_event, partitions=3
+     committed / end 数值：MOCK（演示用）；lag 与后端一致 = end - committed
+     暂停时 end 增长、committed 不动，模拟事件堆积（不引入任何新字段） */
+  var KAFKA_DEMO = {
+    _src: '接口与字段 REAL；lag 数值 MOCK',
+    topic: 'bid_event',
+    partitions: 3,
+    groups: ['billing-recon', 'hourly-preagg', 'freq-antifraud'],
+    lagPausedDelta: 40,
+    lagByGroup: {
+      'billing-recon': [
+        { topic: 'bid_event', partition: 0, committed: 18240, end: 18254 },
+        { topic: 'bid_event', partition: 1, committed: 18218, end: 18230 },
+        { topic: 'bid_event', partition: 2, committed: 18232, end: 18246 }
+      ],
+      'hourly-preagg': [
+        { topic: 'bid_event', partition: 0, committed: 18238, end: 18249 },
+        { topic: 'bid_event', partition: 1, committed: 18220, end: 18226 },
+        { topic: 'bid_event', partition: 2, committed: 18228, end: 18240 }
+      ],
+      'freq-antifraud': [
+        { topic: 'bid_event', partition: 0, committed: 18235, end: 18260 },
+        { topic: 'bid_event', partition: 1, committed: 18224, end: 18231 },
+        { topic: 'bid_event', partition: 2, committed: 18230, end: 18245 }
+      ]
+    }
+  };
+
   window.MOCK = {
     ST: ST, SESSION_KEY: SESSION_KEY, ACCOUNTS: ACCOUNTS, accountOf: accountOf,
     AD_STATUS: AD_STATUS, REGION_NAME: REGION_NAME, REGIONS: REGIONS,
@@ -396,6 +428,7 @@
     seedRow: seedRow, resolveAgeBucket: resolveAgeBucket,
     CAMPAIGNS: CAMPAIGNS, FORM: FORM, SIM: SIM,
     dashFor: dashFor, billingFor: billingFor,
-    BID_DETAILS: BID_DETAILS, ERRORS: ERRORS, TODO_APIS: TODO_APIS, TS_BASE: TS_BASE
+    BID_DETAILS: BID_DETAILS, ERRORS: ERRORS, TODO_APIS: TODO_APIS, TS_BASE: TS_BASE,
+    KAFKA_DEMO: KAFKA_DEMO
   };
 })();

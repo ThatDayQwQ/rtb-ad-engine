@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kafka 旁路演练 · RTB 广告投放平台</title>
+<link rel="stylesheet" href="assets/app.css">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="mock-data.js"></script>
+<script src="assets/app.js"></script>
+<style>
+  .k-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .k-status { display: flex; align-items: center; gap: 9px; padding: 11px 14px;
+    border: 1px solid var(--line); border-radius: var(--r-sm); background: #fafbfc; margin-bottom: 12px; }
+  .k-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .k-dot.run { background: var(--ok); }
+  .k-dot.pause { background: var(--warn); }
+  .k-state { font-size: 14px; font-weight: 600; }
+  .k-lagbar { height: 6px; border-radius: 3px; background: var(--brand-soft); overflow: hidden; min-width: 90px; }
+  .k-lagbar i { display: block; height: 100%; background: var(--brand); }
+  .k-lagbar i.warn { background: var(--warn); }
+  .k-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+</style>
+</head>
+<body class="rt-boot">
+
+<aside class="rt-side">
+  <div class="rt-brand">
+    <div class="rt-brand-mark">RTB</div>
+    <div><div class="rt-brand-name">广告投放平台</div><div class="rt-brand-sub">实时竞价 · 商业化后台</div></div>
+  </div>
+  <nav class="rt-nav" id="side-nav"></nav>
+  <div class="rt-side-foot">原型演示 · 数据为模拟值</div>
+</aside>
+
+<div class="rt-main">
+  <header class="rt-top" id="topbar"></header>
+  <div class="rt-body">
+    <div id="rt-offline-tip"></div>
+    <div id="page"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var K = window.MOCK.KAFKA_DEMO;
+  /* 控制态（与右上角「演示模式」的四态是两回事） */
+  var ctl = { paused: false, group: K.groups[0] };
+
+  RT.boot({ page: 'kafka', title: 'Kafka 旁路演练', crumb: '演示界面 /', mount: 'page' });
+  RT.onState(render);
+
+  /* 与后端一致：lag = end - committed；暂停期间 end 增长、committed 不动 */
+  function lagRows() {
+    var base = K.lagByGroup[ctl.group] || [];
+    return base.map(function (r) {
+      var end = r.end + (ctl.paused ? K.lagPausedDelta : 0);
+      return {
+        topic: r.topic, partition: r.partition,
+        committed: r.committed, end: end, lag: end - r.committed
+      };
+    });
+  }
+
+  function controlCard() {
+    var st = ctl.paused ? '已暂停' : '运行中';
+    var dot = ctl.paused ? 'pause' : 'run';
+    return '<div class="rt-card">' +
+      '<div class="rt-card-h"><span class="rt-card-t">消费容器控制</span>' +
+        RT.badge('done', '后端已提供暂停与恢复接口') +
+        '<span class="rt-card-tools rt-hint">作用于全部监听容器</span></div>' +
+      '<div class="rt-card-b">' +
+        '<div class="k-status"><span class="k-dot ' + dot + '"></span>' +
+          '<span class="k-state">' + st + '</span>' +
+          '<span class="rt-hint">三个消费组同时生效</span></div>' +
+        '<div class="k-bar">' +
+          '<button class="rt-btn" id="btn-pause"' + (ctl.paused ? ' disabled' : '') + '>暂停全部</button>' +
+          '<button class="rt-btn" id="btn-resume"' + (ctl.paused ? '' : ' disabled') + '>恢复全部</button>' +
+        '</div>' +
+        '<div class="rt-hint mt12">该操作同时作用于 ' +
+          K.groups.map(function (g) { return '<span class="k-mono">' + RT.esc(g) + '</span>'; }).join(' / ') +
+          '，无法只暂停其中一组。暂停后继续发起竞价，主链路不受影响；恢复后从已提交位点继续重放。</div>' +
+      '</div></div>';
+  }
+
+  function lagCard() {
+    var rows = lagRows();
+    var maxLag = Math.max.apply(null, rows.map(function (r) { return r.lag; }).concat([1]));
+    var opts = K.groups.map(function (g) {
+      return '<option value="' + RT.esc(g) + '"' + (ctl.group === g ? ' selected' : '') + '>' +
+        RT.esc(g) + '</option>';
+    }).join('');
+    var body = rows.map(function (r) {
+      var w = Math.max(4, Math.round(r.lag / maxLag * 100));
+      return '<tr>' +
+        '<td class="k-mono">' + RT.esc(r.topic) + '</td>' +
+        '<td class="n rt-num">' + r.partition + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.committed) + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.end) + '</td>' +
+        '<td class="n rt-num">' + RT.int(r.lag) + '</td>' +
+        '<td><div class="k-lagbar"><i class="' + (ctl.paused ? 'warn' : '') +
+          '" style="width:' + w + '%"></i></div></td>' +
+        '</tr>';
+    }).join('');
+    return '<div class="rt-card">' +
+      '<div class="rt-card-h"><span class="rt-card-t">消费组积压查询</span>' +
+        RT.badge('done', '后端已提供 lag 查询接口') +
+        '<span class="rt-card-tools rt-hint">按组查询</span></div>' +
+      '<div class="rt-card-b">' +
+        '<div class="k-bar mb12">' +
+          '<select class="rt-sel" id="f-group" style="width:220px">' + opts + '</select>' +
+          '<span class="rt-hint">lag = end − committed；仅返回已提交过位点的分区</span>' +
+        '</div>' +
+        '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:640px"><thead><tr>' +
+          '<th>topic</th><th class="n">partition</th><th class="n">committed</th>' +
+          '<th class="n">end</th><th class="n">lag</th><th style="width:120px">积压分布</th>' +
+        '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+      '</div></div>';
+  }
+
+  function normal() {
+    return '<div class="sp-b mb12">' +
+        '<div><span style="font-size:14px;font-weight:600">旁路演练</span>' +
+          RT.badge('mock', '页面数据为演示用 mock 值，原型不发起真实请求') + '</div>' +
+      '</div>' +
+      '<div class="rt-hint mb16">暂停消费组后，竞价事件仍在投递、主链路照常返回；' +
+        '积压会持续上升，恢复后由三个消费组从已提交位点重放补齐。</div>' +
+      controlCard() + '<div class="mt16"></div>' + lagCard();
+  }
+
+  function bind() {
+    var p = document.getElementById('btn-pause');
+    if (p) p.onclick = function () { ctl.paused = true; RT.toast('演示：已暂停全部消费组'); repaint(); };
+    var r = document.getElementById('btn-resume');
+    if (r) r.onclick = function () { ctl.paused = false; RT.toast('演示：已恢复全部消费组'); repaint(); };
+    var g = document.getElementById('f-group');
+    if (g) g.onchange = function () { ctl.group = g.value; repaint(); };
+  }
+
+  function repaint() {
+    var host = document.getElementById('rt-content');
+    if (!host || !RT.is('normal')) return;
+    host.innerHTML = normal();
+    bind();
+  }
+
+  function render(state) {
+    var host = document.getElementById('rt-content');
+    if (!host) return;
+
+    if (state === 'loading') {
+      host.innerHTML = '<div class="rt-card"><div class="rt-card-b tight">' +
+        '<table class="rt-tbl"><tbody>' + RT.skeleton(6, 4) + '</tbody></table></div></div>';
+      return;
+    }
+    if (state === 'empty') {
+      host.innerHTML = RT.emptyBox('该消费组暂无积压记录',
+        '没有已提交的位点，换个消费组再试。', '返回正常', 'btn-back');
+      var b = document.getElementById('btn-back');
+      if (b) b.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+    if (state === 'error') {
+      host.innerHTML = RT.errBox('查询失败',
+        '服务返回「系统繁忙，请稍后重试」。', 'btn-retry');
+      var r = document.getElementById('btn-retry');
+      if (r) r.onclick = function () { RT.apply('normal'); };
+      return;
+    }
+    host.innerHTML = normal();
+    bind();
+  }
+})();
+</script>
+</body>
+</html>

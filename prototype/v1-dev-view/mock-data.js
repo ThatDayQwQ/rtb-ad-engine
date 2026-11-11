@@ -163,7 +163,7 @@
 
   /* ------------------------------------------------------------------
    * 6. seed-demo.sql 数据复现（需求文档 附录 C）
-   *    公式逐条对应 sql/seed-demo.sql 行号，与 docs/verify_seed_demo_distribution.py 同源
+   *    公式逐条对应 sql/seed-demo.sql 行号（54-56,75,83,91,99）
    * ---------------------------------------------------------------- */
   const SEED = (() => {
     const REG = ['110000', '310000', '440100', '510100', '330100'];
@@ -604,7 +604,7 @@
   const CONFLICTS = [
     { id: '11-1', level: 'P0', title: 'fallback.enabled=false 会永久卡死消费组', detail: '空广告 ⇒ BidEvent.adId=null，而 ad_freq.ad_id / bid_stat_hourly.ad_id 均 NOT NULL ⇒ 插入报错 ⇒ 不 ack ⇒ 同分区无限重投。bench_fallback.py 的 A 组正是这个模式。', ev: 'BidService:281,379-389 vs all-schema.sql:148,175' },
     { id: '11-2', level: 'P0', title: 'seed 年龄桶与 TargetingMapper 不同名', detail: '代码产 7 桶（含 31-35/36-40/41-45/46-50），seed 灌 4 桶（含 31-40/41-50）⇒ age≥31 恒无候选；gender=0→unknown 命中 0 条。', ev: 'TargetingMapper:21-22,46-50 vs seed-demo.sql:83,91' },
-    { id: '11-2b', level: 'P0', title: 'seed 同一三元组内 category/bid/budget 完全相同', detail: 'n 以 40 递增，40%8=40%20=40%5=0 ⇒ 组内恒定。实测 40/40 组；320 种 category 输入中 280 种（87.5%）候选为 0。', ev: 'seed-demo.sql:54-56,63-68 + docs/verify_seed_demo_distribution.py' },
+    { id: '11-2b', level: 'P0', title: 'seed 同一三元组内 category/bid/budget 完全相同', detail: 'n 以 40 递增，40%8=40%20=40%5=0 ⇒ 组内恒定。实测 40/40 组；320 种 category 输入中 280 种（87.5%）候选为 0。', ev: 'seed-demo.sql:54-56,63-68（按取模公式枚举复现）' },
     { id: '11-2c', level: 'P0', title: 'seed 下二价退化成一价（折扣恒 0）', detail: '组内 bid 相同 ⇒ payPrice = min(bid, bid+0.01) = bid。P1 的「二价省了多少」必须显示 0.0000 并解释，否则像坏了。', ev: 'BidService:205-208 + 实测 40/40 组' },
     { id: '11-7', level: 'P1', title: 'P99 主张落不了地', detail: 'pom 注释写「P99 埋点指标出口」，但缺 micrometer-registry-prometheus、无 MeterRegistry、分段耗时埋点已注释 ⇒ /actuator/prometheus 404、Result.cost 恒 null。', ev: 'pom.xml:38 · application.yml:91 · BidService:487-494' },
     { id: '11-11', level: 'P1', title: '4 个 Mapper 方法是死代码', detail: 'countActive / listTargetingValues / countTargetingValues / countHasAd·countAll 全无调用方；注释所称「压测接口」控制器不存在。', ev: 'AdMapper.java:45-69 · BidLogMapper.java:32-37（grep）' },

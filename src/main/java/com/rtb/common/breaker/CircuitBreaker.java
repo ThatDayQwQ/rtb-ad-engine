@@ -1,4 +1,4 @@
-package com.rtb.common;
+package com.rtb.common.breaker;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;

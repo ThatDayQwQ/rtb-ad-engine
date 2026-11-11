@@ -25,6 +25,15 @@
   .num-big { font-size: 15px; font-weight: 600; }
   .foot-bar { display: flex; align-items: center; gap: 10px; padding: 14px 18px;
     border-top: 1px solid var(--line); background: #fafbfc; border-radius: 0 0 var(--r) var(--r); flex-wrap: wrap; }
+  .prev-row { display: flex; gap: 14px; align-items: center; margin-top: 10px; }
+  .prev-box { width: 260px; height: 146px; flex: none; border: 1px solid var(--line-strong);
+    border-radius: 6px; overflow: hidden; background: #f7f8fa; }
+  .prev-box svg { display: block; width: 100%; height: 100%; }
+  .prev-box.empty { display: flex; align-items: center; justify-content: center;
+    color: var(--ink-3); font-size: 12px; }
+  .prev-info { min-width: 0; }
+  .prev-file { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 12.5px; color: var(--ink-2); word-break: break-all; }
 </style>
 </head>
 <body class="rt-boot">
@@ -102,6 +111,45 @@
       '</div></div>';
   }
 
+  /* 素材预览：creativeUrl 是演示用假域名，不能发 <img> 请求；
+     用内联 SVG 画广告版式示意，文件名从填写的地址真实派生 */
+  function fileNameOf(url) {
+    var v = String(url || '').trim();
+    if (!v) return '';
+    v = v.split('?')[0].split('#')[0];
+    var parts = v.split('/');
+    return parts[parts.length - 1] || v;
+  }
+
+  function previewArt() {
+    return '<svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
+      '<defs><linearGradient id="pv-g" x1="0" y1="0" x2="1" y2="1">' +
+        '<stop offset="0" stop-color="#eef2ff"/><stop offset="1" stop-color="#c9d6fb"/>' +
+      '</linearGradient></defs>' +
+      '<rect width="320" height="180" fill="url(#pv-g)"/>' +
+      '<rect width="320" height="34" fill="#2b5ce6" opacity="0.88"/>' +
+      '<rect x="18" y="13" width="86" height="8" rx="4" fill="#fff" opacity="0.9"/>' +
+      '<rect x="132" y="62" width="56" height="46" rx="5" fill="#fff" opacity="0.92"/>' +
+      '<circle cx="150" cy="78" r="5" fill="#2b5ce6" opacity="0.55"/>' +
+      '<path d="M138 102 L154 86 L164 96 L174 88 L182 102 Z" fill="#2b5ce6" opacity="0.45"/>' +
+      '<rect x="70" y="126" width="180" height="9" rx="4" fill="#fff" opacity="0.85"/>' +
+      '<rect x="100" y="143" width="120" height="7" rx="3" fill="#fff" opacity="0.6"/>' +
+      '<rect x="118" y="158" width="84" height="16" rx="8" fill="#2b5ce6" opacity="0.9"/>' +
+      '</svg>';
+  }
+
+  function previewHtml() {
+    var url = String(form.creativeUrl || '').trim();
+    var file = fileNameOf(url);
+    return '<div class="prev-row">' +
+      '<div class="prev-box' + (url ? '' : ' empty') + '" id="pv-box">' +
+        (url ? previewArt() : '填写素材地址后可预览') + '</div>' +
+      '<div class="prev-info">' +
+        '<div class="fl" style="margin-bottom:4px">素材文件</div>' +
+        '<div class="prev-file" id="pv-file">' + (file ? RT.esc(file) : '—') + '</div>' +
+      '</div></div>';
+  }
+
   function formHtml() {
     return '<div class="sp-b mb12">' +
         '<a class="back" href="campaigns.html">← 返回计划列表</a>' +
@@ -125,6 +173,7 @@
           '<div style="grid-column:1/-1"><div class="fl">素材地址 <em>*</em></div>' +
             '<input class="rt-in" id="f-url" placeholder="https://cdn.example.com/creative/1.jpg" value="' + RT.esc(form.creativeUrl || '') + '">' +
             '<div class="fhint">图片或视频的可访问地址，用于广告展示</div>' +
+            previewHtml() +
             '<div class="ferr" id="e-url"></div></div>' +
         '</div></div>' +
       '</div>' +
@@ -217,6 +266,17 @@
     if (bid && cpm) bid.oninput = function () {
       var v = Number(bid.value);
       cpm.textContent = v > 0 ? RT.money(v * 1000) : '—';
+    };
+    var url = document.getElementById('f-url');
+    if (url) url.oninput = function () {
+      var v = url.value.trim();
+      var box = document.getElementById('pv-box');
+      var file = document.getElementById('pv-file');
+      if (box) {
+        box.classList.toggle('empty', !v);
+        box.innerHTML = v ? previewArt() : '填写素材地址后可预览';
+      }
+      if (file) file.textContent = fileNameOf(v) || '—';
     };
     var save = document.getElementById('btn-save');
     if (save) save.onclick = function () {

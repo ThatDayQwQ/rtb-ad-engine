@@ -85,6 +85,10 @@ mvn spring-boot:run
 # 或：java -jar target/rtb-engine-0.1.0-M0.jar
 ```
 
+> 连接坐标在 `src/main/resources/application.yml` 里已带默认值（指向本机 docker-compose），直接启动即可。
+> 想改本机 host / 端口 / 库名：新建 `src/main/resources/application-local.yml`（已 gitignore）并
+> 用 `-Dspring-boot.run.profiles=local` 激活，或直接注入环境变量；变量名见 `application.yml` 顶部注释。
+
 ### 4. 验证
 ```bash
 curl http://127.0.0.1:8080/actuator/health

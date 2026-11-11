@@ -69,6 +69,12 @@
   function row(r) {
     var used = Math.min(100, r.cost / r.dailyBudget * 100);
     var canToggle = r.status === 1 || r.status === 2;
+    // 投放控制：状态切换用按钮，与编辑/删除的文字链接在形状与颜色上彻底分开
+    var toggleBtn = canToggle
+      ? '<button class="rt-btn tgl ' + (r.status === 1 ? 'tgl-pause' : 'tgl-on') +
+          '" data-toggle="' + r.id + '">' + (r.status === 1 ? '暂停' : '开启') + '</button>'
+      : '<button class="rt-btn tgl tgl-off" data-toggle="' + r.id +
+          '" title="预算已用尽，暂不支持手动开启">' + (r.status === 1 ? '暂停' : '开启') + '</button>';
     return '<tr>' +
       '<td><a class="rt-lnk" href="campaign-form.html?id=' + r.id + '">' + RT.esc(r.name) + '</a>' +
         '<div class="rt-hint">ID ' + r.id + ' · ' + RT.esc(r.categoryName) + ' · ' +
@@ -81,11 +87,9 @@
       '<td class="n rt-num">' + RT.int(r.pv) + '</td>' +
       '<td class="n rt-num">' + RT.int(r.click) + '</td>' +
       '<td class="n rt-num">' + RT.pct(r.ctr) + '</td>' +
+      '<td>' + toggleBtn + '</td>' +
       '<td>' +
         '<a class="rt-lnk" href="campaign-form.html?id=' + r.id + '">编辑</a> ' +
-        '<a class="rt-lnk" data-toggle="' + r.id + '" ' +
-          (canToggle ? '' : 'style="color:var(--ink-4);cursor:not-allowed"') + '>' +
-          (r.status === 1 ? '暂停' : '开启') + '</a> ' +
         '<a class="rt-lnk" style="color:var(--fake)" data-del="' + r.id + '">删除</a>' +
       '</td></tr>';
   }
@@ -106,7 +110,7 @@
 
     var body = pageRows.length
       ? pageRows.map(row).join('')
-      : RT.emptyRow(9, '没有符合条件的计划', '换个筛选条件，或新建一个计划');
+      : RT.emptyRow(10, '没有符合条件的计划', '换个筛选条件，或新建一个计划');
 
     return tabs +
       '<div class="toolbar">' +
@@ -114,11 +118,11 @@
         '<button class="rt-btn" id="btn-reset">重置</button>' +
         '<span style="margin-left:auto"><a class="rt-btn pri" href="campaign-form.html">+ 新建计划</a></span>' +
       '</div>' +
-      '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:1080px"><thead><tr>' +
+      '<div class="rt-scroll-x"><table class="rt-tbl" style="min-width:1100px"><thead><tr>' +
       '<th>计划名称</th><th style="width:96px">状态</th><th class="n" style="width:96px">出价</th>' +
       '<th class="n" style="width:110px">日预算</th><th class="n" style="width:104px">今日消耗</th>' +
       '<th class="n" style="width:92px">展现量</th><th class="n" style="width:88px">点击量</th>' +
-      '<th class="n" style="width:74px">CTR</th><th style="width:150px">操作</th>' +
+      '<th class="n" style="width:74px">CTR</th><th style="width:88px">投放控制</th><th style="width:96px">操作</th>' +
       '</tr></thead><tbody>' + body + '</tbody></table></div>' +
       '<div class="rt-card-b" style="display:flex;align-items:center;font-size:12px;color:var(--ink-2)">' +
         '<span>共 <b class="rt-num">' + rows.length + '</b> 个计划</span>' +
@@ -146,8 +150,14 @@
       a.onclick = function () {
         var id = a.dataset.toggle;
         var r = mine.filter(function (x) { return String(x.id) === id; })[0];
+        if (!r) return;
         if (r.status === 3) { RT.toast('该计划今日预算已用完，暂不支持手动开启'); return; }
-        RT.toast(r.status === 1 ? '演示：已暂停计划 ' + id : '演示：已开启计划 ' + id);
+        // forAccount 返回的是 rows 里同一批对象引用，改这里会真实写回 mock 数据
+        // （竞价模拟台只读 status=1，暂停后该计划会自动退出竞价）
+        var next = r.status === 1 ? 2 : 1;
+        r.status = next;
+        RT.toast(next === 2 ? '演示：已暂停计划 ' + id : '演示：已开启计划 ' + id);
+        repaint();   // 重绘：状态徽标 / 按钮文字 / 页签计数一起更新
       };
     });
     document.querySelectorAll('[data-del]').forEach(function (a) {
@@ -200,7 +210,7 @@
 
     if (state === 'loading') {
       host.innerHTML = '<div class="rt-card"><div class="rt-card-b tight"><table class="rt-tbl"><tbody>' +
-        RT.skeleton(7, 8) + '</tbody></table></div></div>';
+        RT.skeleton(7, 10) + '</tbody></table></div></div>';
       return;
     }
 

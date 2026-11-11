@@ -1,6 +1,6 @@
 package com.rtb.config;
 
-import com.rtb.common.CircuitBreaker;
+import com.rtb.common.breaker.CircuitBreaker;
 import com.rtb.common.breaker.BreakerGate;
 import com.rtb.common.breaker.LocalBreakerGate;
 import com.rtb.common.breaker.SentinelBreakerGate;

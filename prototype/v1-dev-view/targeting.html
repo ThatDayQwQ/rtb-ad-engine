@@ -343,7 +343,7 @@
       '</div>' +
       '<div class="mt-5"><div class="text-[13px] font-bold mb-2">速查表全量渲染（附录 C，由 MOCK.SEED.cheatSheet 计算）</div>' + tbl +
       '<div class="rt-hint mt-2">复核方式（只读 SQL，无需改数据）：按 <code class="mono">dim_type=1/2/3</code> 三 JOIN 分组统计 <code class="mono">COUNT(DISTINCT category_code)</code>，若 &gt; 1 则本表结论错。' +
-      RTw.ev('附录 C 尾注 · docs/verify_seed_demo_distribution.py') + '</div></div>' +
+      RTw.ev('附录 C 尾注 · seed-demo.sql:54-56,75,83,91') + '</div></div>' +
       '<div class="rt-alert info mt-4"><span>◇</span><div>若改用 <code class="mono">tools/gen_ad_data.py</code> 的 50 万条数据，本表全部失效：候选规模 P50=138、出价呈对数正态长尾 ⇒ <b>二价折扣可见</b>，但地域取值涨到 4748 个，<b>必须靠字典接口取</b>（' + DICT_API + '）。' +
       RTw.ev('Q14 · §10.3-1') + '</div></div>',
       { right: RTw.ev('附录 C · §11-2 / 2b / 2c · seed-demo.sql:54-56,63-68,75,83,91') });
