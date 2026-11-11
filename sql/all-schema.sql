@@ -176,3 +176,21 @@ CREATE TABLE ad_freq (
   cnt    INT    NOT NULL DEFAULT 0 COMMENT '曝光频次',
   PRIMARY KEY (ad_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='M6 广告曝光频次（反作弊用）';
+
+-- ---------------------------------------------------------------------
+-- 8. advertiser · 广告主账户（B0 登录与归属校验用）
+--    id 对应 ad.advertiser_id；本次只灌 2 个演示账户，
+--    手机号 / 密码与 prototype/mock-data.js 的 ACCOUNTS 一致
+--    password 为演示用明文，生产应换 BCrypt 加盐
+-- ---------------------------------------------------------------------
+DROP TABLE IF EXISTS advertiser;
+CREATE TABLE advertiser (
+  id         INT UNSIGNED NOT NULL COMMENT '账户 ID，对应 ad.advertiser_id',
+  name       VARCHAR(128)  NOT NULL COMMENT '账户名称',
+  phone      VARCHAR(16)   NOT NULL COMMENT '登录手机号',
+  password   VARCHAR(64)   NOT NULL COMMENT '演示用明文密码；生产应 BCrypt 加盐',
+  status     TINYINT       NOT NULL DEFAULT 1 COMMENT '1 正常 2 禁用',
+  created_at DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_phone (phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='广告主账户';

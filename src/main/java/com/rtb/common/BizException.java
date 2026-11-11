@@ -6,9 +6,10 @@ package com.rtb.common;
  * <p>与参数校验异常（{@code MethodArgumentNotValidException}）的分工：
  * 校验异常由 {@code @Valid} 在进入方法前抛出，一律 400；
  * 本异常由业务逻辑主动抛出，携带各自的 HTTP 语义状态码：
- * 404 资源不存在 / 409 状态冲突 / 400 业务参数不合法。
+ * 400 业务参数不合法 / 401 未登录 / 403 无权访问 / 404 资源不存在 / 409 状态冲突。
  *
- * <p>由 {@link GlobalExceptionHandler} 统一转成 {@link ApiResponse} 错误结构。
+ * <p>由 {@link GlobalExceptionHandler} 统一转成 {@link ApiResponse} 错误结构
+ * （{@code ResponseEntity.status(e.getStatus())}，HTTP 状态与 body.code 一致）。
  */
 public class BizException extends RuntimeException {
 
@@ -37,5 +38,15 @@ public class BizException extends RuntimeException {
     /** 409：状态冲突（如对已删除/已耗尽的对象做不允许的状态流转） */
     public static BizException conflict(String msg) {
         return new BizException(409, msg);
+    }
+
+    /** 401：未登录 / token 缺失、无效或已过期（登录拦截器抛） */
+    public static BizException unauthorized() {
+        return new BizException(401, "未登录或登录已过期");
+    }
+
+    /** 403：已登录但无权操作该资源（归属校验抛） */
+    public static BizException forbidden() {
+        return new BizException(403, "无权操作该资源");
     }
 }
