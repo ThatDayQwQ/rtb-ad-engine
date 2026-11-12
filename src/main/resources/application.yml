@@ -164,3 +164,5 @@ rtb:
       retention-days: 2
       # 清理触发时间（cron：秒 分 时 日 月 周），默认每天 01:00
       cron: "0 0 1 * * ?"
+  login:
+    ttl-minutes: 30

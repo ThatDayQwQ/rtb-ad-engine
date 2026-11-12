@@ -34,7 +34,7 @@ public class AuthService {
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;
 
-    /** 会话时长（分钟）；带默认值，因此不需要改 application.yml */
+    /** 会话时长（分钟）；带默认值 */
     @Value("${rtb.login.ttl-minutes:30}")
     private long ttlMinutes;
 

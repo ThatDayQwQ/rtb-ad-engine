@@ -1,0 +1,128 @@
+@import './tokens.css';
+
+/* =====================================================================
+   全局基础样式
+   ===================================================================== */
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-family);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-base);
+  color: var(--color-text-1);
+  background: var(--color-bg-page);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: var(--color-brand);
+  text-decoration: none;
+}
+
+/* 数字统一等宽，表格与指标卡里的金额不会跳动 */
+.num,
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 页面骨架 ---------- */
+.page {
+  padding: var(--space-6);
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.page-title {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-text-1);
+  line-height: 1.4;
+}
+
+.page-desc {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-3);
+}
+
+/* ---------- 卡片 ---------- */
+.card {
+  background: var(--color-bg-card);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-5);
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 var(--space-4);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-1);
+}
+
+/* ---------- 栅格 ---------- */
+.grid {
+  display: grid;
+  gap: var(--space-4);
+}
+.grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.grid-2-1 {
+  grid-template-columns: minmax(0, 1.62fr) minmax(0, 1fr);
+}
+
+@media (max-width: 1280px) {
+  .grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid-2-1 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---------- 表格微调：贴合设计规范（行高 48 / 表头浅灰 / 无斑马纹） ---------- */
+.el-table th.el-table__cell {
+  background: var(--color-bg-table-head) !important;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-2);
+  font-size: var(--font-size-sm);
+}
+.el-table td.el-table__cell {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-1);
+}
+.el-table .el-table__row:hover > td.el-table__cell {
+  background: var(--color-bg-hover) !important;
+}
+
+/* ---------- 空状态 ---------- */
+.el-empty {
+  padding: var(--space-8) 0;
+}
+.el-empty__description p {
+  color: var(--color-text-3);
+  font-size: var(--font-size-sm);
+}
