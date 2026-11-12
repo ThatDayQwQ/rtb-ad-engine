@@ -1,0 +1,17 @@
+# 后端构建上下文：只留下 pom.xml 与 src/，其余全部挡在镜像外。
+# 前端是独立工程，后端 Dockerfile 不需要它。
+
+.git/
+.github/
+docs/
+frontend/
+prototype/
+tools/
+data/
+target/
+*.log
+*.md
+
+# ⚠ 本机连接信息 + VM 明文密码，绝不能进镜像。
+# CI / clone 者都没有这个文件，连接靠 compose 注入的环境变量。
+src/main/resources/application-local.yml

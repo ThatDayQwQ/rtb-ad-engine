@@ -26,7 +26,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *   <li>id=1 星野电商 13800000001 / 123456</li>
  *   <li>id=2 明德数科 13900000002 / 123456</li>
  * </ul>
- * 以及 seed 出的 200 条广告（advertiser_id = (n MOD 50) + 1）。
+ * 以及 seed 出的 350 条广告（advertiser_id = (n MOD 50) + 1）。
  *
  * <p>覆盖四条主线：无 token → 401；登录成功拿 token；列表只看自己；A 改 B → 403。
  */
@@ -96,7 +96,7 @@ class AuthFlowTest {
                 .andReturn();
         JsonNode data = objectMapper.readTree(r.getResponse().getContentAsString()).path("data");
         long total = data.path("total").asLong();
-        assertTrue(total > 0, "账户 1 应有计划（seed 保证有 4 条）");
+        assertTrue(total > 0, "账户 1 应有计划（seed 保证有 7 条）");
         for (JsonNode row : data.path("list")) {
             assertEquals(1, row.path("advertiserId").asInt(), "列表只能包含本人计划");
         }

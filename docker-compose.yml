@@ -1,31 +1,28 @@
-# RTB 投放引擎 · 中间件环境（全新实例变体）
+# RTB 投放引擎 · 中间件环境 / 可选后端容器
 #
-# 本文件的容器名 / 数据卷名统一带 rtb2- 前缀，与旧实例（rtb-mysql /
-# rtb-redis / rtb-kafka + mysql-data / kafka-data）完全隔离：
-#   —— 旧容器原样保留，数据不丢；
-#   —— 新容器用全新数据卷，启动即为空库，可重新造数 / 压测。
+# 两种用法：
+#   1) 只起中间件（默认，开发用，app 仍跑在宿主）：
+#        docker compose up -d
+#        docker compose ps
+#   2) 连后端一起起（一键部署，前后端分离的后端侧）：
+#        docker compose --profile full up -d --build
+#        docker compose ps
 #
-# 用法：
-#   1) 先释放旧容器占用的宿主机端口（不删容器、不动旧数据卷）：
-#        docker stop rtb-mysql rtb-redis rtb-kafka
-#   2) 启动新实例：
-#        docker compose up -d        # 创建 rtb2-* 容器 + 全新数据卷
-#        docker compose ps           # 确认三个都是 healthy
-#        docker compose down         # 停止新实例（保留 rtb2 数据卷）
-#        docker compose down -v      # 停止并删除 rtb2 数据卷（慎用）
+# 前端 frontend/ 是独立工程，本文件不构建、不托管它：
+#   开发期用 pnpm dev（Vite 把 /admin /api /bid /actuator 代理到 8080）；
+#   将来要独立托管时另建前端镜像 + 反代层，后端这边一行都不用改。
 #
-# 约定：中间件由人工启动，本项目不提供自动起容器的脚本。
-#       服务本身跑在宿主：mvn spring-boot:run 或 java -jar target/*.jar
+# name 与容器/卷名保持 rtb2- 前缀：改 name 会被 compose 视作新项目，
+# 现有数据卷就被静默晾在一边了。
 #
-# 启动前请确认 Docker Desktop 内存分配 >= 8GB：
-#       MySQL 装 1000 万行 + Kafka JVM + 宿主 JVM 同时运行，2GB 会 OOM。
+# 启动前请确认 Docker Desktop 内存分配 >= 8GB。
 
 name: rtb2
 
 services:
 
   # ---------------------------------------------------------------------
-  # MySQL 8.0 —— 广告/定向/竞价明细/计费事件/小时汇总
+  # MySQL 8.0 —— 广告/定向/竞价明细/计费事件/小时汇总/账户
   # 只用于本地演示，不设密码。切勿用于任何非本地环境。
   # ---------------------------------------------------------------------
   mysql:
@@ -33,31 +30,30 @@ services:
     container_name: rtb2-mysql
     restart: unless-stopped
     ports:
-      - "3306:3306"
+      # 宿主 3306 常被本机 MySQL 占用，用 3307 避开；容器内仍是 3306
+      - "3307:3306"
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
       MYSQL_ROOT_HOST: "%"
       MYSQL_DATABASE: rtb
-      # 造数需要 LOAD DATA LOCAL INFILE，MySQL 8 默认关闭
       LANG: C.UTF-8
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
-      # 造数走 LOAD DATA LOCAL INFILE：CSV 由客户端（容器内 mysql 进程）
-      # 读取后经协议传给服务端，因此不依赖 secure-file-priv 的路径白名单。
       - --local-infile=1
       - --max-connections=500
       - --innodb-buffer-pool-size=512M
-      # 导入/查询期间减少刷盘抖动，压测数据更稳定
       - --innodb-flush-log-at-trx-commit=2
       - --slow-query-log=1
       - --long-query-time=0.1
     volumes:
       - mysql-data-rtb2:/var/lib/mysql
-      # 造数用CSV 挂载点。不用 docker cp 往容器里塞文件：
-      # MySQL 8 镜像的 ENTRYPOINT 会重建 /tmp，导致 cp 进去的文件静默消失
-      #（表现为命令报 Copied 但 ls 看不到文件）。
-      - ./data:/data:ro
+      # 首次空卷时 MySQL 官方镜像按文件名顺序执行 /docker-entrypoint-initdb.d/*.sql。
+      # 01 建表 + 02 灌数，clone 者不需要再手工 docker exec。
+      # ⚠ all-schema.sql 含 DROP TABLE IF EXISTS，绝不能指向已有数据的库。
+      # ⚠ 脚本只在数据卷为空时跑一次；要重灌用 docker compose down -v 再 up。
+      - ./sql/all-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./sql/seed-demo.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
       interval: 10s
@@ -66,7 +62,7 @@ services:
       start_period: 40s
 
   # ---------------------------------------------------------------------
-  # Redis 7 —— 预算余额 / Lua 原子扣减 / 频次与反作弊中间态
+  # Redis 7 —— 预算余额 / Lua 原子扣减 / 登录会话 / 大盘空值缓存
   # 本地演示不设密码。
   # ---------------------------------------------------------------------
   redis:
@@ -74,15 +70,14 @@ services:
     container_name: rtb2-redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      # 宿主 6381：既避开默认 6379，也不与 VM 上的 6380 冲突
+      - "6381:6379"
     command:
       - redis-server
       - --appendonly
       - "no"
       - --save
       - ""
-      # 预聚合结果落到 MySQL，Redis 只做实时态，持久化意义不大；
-      # 关掉持久化可减少压测时的磁盘抖动
       - --maxmemory
       - 512mb
       - --maxmemory-policy
@@ -96,40 +91,39 @@ services:
 
   # ---------------------------------------------------------------------
   # Kafka 3.7 —— 竞价事件旁路（bid_event 主题，3 个消费组）
-  #
   # 官方 apache/kafka 镜像是纯 KRaft 模式，不依赖 Zookeeper。
   #
-  # 关键配置：ADVERTISED_LISTENERS 必须写成 localhost。
-  #   容器内的 Broker 启动时会把自己的地址广播给客户端；若广播的是容器
-  #   内部主机名，宿主上的应用拿到这个地址后无法连接，会报
-  #   "Connection to node -1 could not be established"。
-  #   这是用 Docker 跑 Kafka 最常见的坑。
+  # 关键配置：双 listener。Broker 会把 advertised 地址广播给客户端，
+  # 客户端拿到哪个地址就用哪个地址连。这里必须同时满足两类客户端：
+  #   · 容器内的 app  -> PLAINTEXT://kafka:9092     （compose 内网 DNS）
+  #   · 宿主上的应用  -> PLAINTEXT_HOST://localhost:29092
+  # 只写 localhost:9092 的话，app 容器里的 localhost 指向它自己，连不上；
+  # 只写 kafka:9092 的话，宿主解析不了这个主机名。
   #
   # 单节点副本因子必须为 1：只有 1 个 Broker 时，副本因子 > 1 的主题
   # 无法分配 leader，topic 创建会失败或写入报 NOT_ENOUGH_REPLICAS。
+  # bid_event 的 3 个分区由应用启动时 KafkaTopicConfig 自动创建。
   # ---------------------------------------------------------------------
   kafka:
     image: apache/kafka:3.7.0
     container_name: rtb2-kafka
     restart: unless-stopped
     ports:
-      - "9092:9092"
+      - "29092:29092"
     environment:
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: "broker,controller"
-      KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
-      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://localhost:9092"
+      KAFKA_LISTENERS: "PLAINTEXT://:9092,PLAINTEXT_HOST://:29092,CONTROLLER://:9093"
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092"
       KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
       KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
-      # 单节点：以下三项必须为 1
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
-      # 压测会产生大量事件，给足日志分段，减少磁盘争抢
       KAFKA_LOG_SEGMENT_BYTES: "268435456"
       KAFKA_HEAP_OPTS: "-Xmx768M -Xms256M"
     volumes:
@@ -140,6 +134,49 @@ services:
       timeout: 10s
       retries: 8
       start_period: 30s
+
+  # ---------------------------------------------------------------------
+  # Spring Boot 后端（可选，--profile full 才起）
+  # 前端不在这个镜像里，也不由这个服务托管。
+  # ---------------------------------------------------------------------
+  app:
+    profiles: ["full"]
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rtb2-app:local
+    container_name: rtb2-app
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    ports:
+      # 默认 8080 与 Vite proxy 的 target 对齐；宿主已被占用时可覆盖：
+      #   APP_PORT=8081 docker compose --profile full up -d --build
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      # 容器内一律用 compose 服务名做主机，端口是容器内端口
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: rtb
+      DB_USERNAME: root
+      # application.yml 的 password: ${DB_PASSWORD} 没有默认值；
+      # application-local.yml 已被 .dockerignore 排除，必须显式给空串。
+      DB_PASSWORD: ""
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    healthcheck:
+      # /actuator/health 已在 WebMvcConfig 白名单里放行，探活无需 token
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
 
 volumes:
   mysql-data-rtb2:

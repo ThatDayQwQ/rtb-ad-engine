@@ -1,6 +1,6 @@
 # RTB 实时竞价广告投放引擎
 
-> 一个面向面试作品集的**纯后端**实时竞价（RTB）广告投放引擎演示项目：在严格的毫秒级内完成「候选检索 → 预算扣减 → 二价计费 → 明细落库」，并把计费事件通过 Kafka 旁路投递给统计 / 对账 / 反作弊消费组。
+> 一个面向面试作品集的**全栈**实时竞价（RTB）广告投放平台：后端在严格的毫秒级内完成「候选检索 → 预算扣减 → 二价计费 → 明细落库」，计费事件经 Kafka 旁路投递给统计 / 对账 / 反作弊消费组；前端是一套商业化的广告主投放后台，含独立的演示工具区。
 >
 
 
@@ -11,10 +11,12 @@
 | 分类 | 选型 |
 |---|---|
 | 语言 / 框架 | Java 17 · Spring Boot 3.2.5 |
-| 数据库 | MySQL 8.0 |
-| 缓存 | Redis 7（预算余额 + Lua 原子扣减） |
+| 投放后台 | Vue 3.5 · TypeScript 5.6 · Vite 5.4 · Element Plus 2.14 · Pinia · ECharts 5.6 |
+| 数据库 | MySQL 8.0（8 张表） |
+| 缓存 | Redis 7（预算余额 + Lua 原子扣减 / 登录会话 / 大盘空值缓存） |
 | 消息 | Kafka 3 单节点 KRaft（`acks=all` + 幂等生产者） |
-| 构建 | Maven |
+| 构建 | Maven（后端） / pnpm 12（前端） |
+| 部署 | Docker Compose · GitHub Actions |
 
 
 ---
@@ -22,86 +24,183 @@
 ## 二、架构总览
 
 ```
-                       ┌──────────── 主链路（同步，SLA 总预算 1000ms）────────────┐
-   流量方 ──POST /bid──► BidController
-                              │
-                              ▼
-                         BidService
-        ┌─────────────────────┼───────────────────────────────────┐
-        ▼                     ▼                                    ▼
- ① 候选检索           ② 预算扣减(Redis)                   ③ 二价计费(Vickrey)
-   ad JOIN ad_target     Lua 原子扣减 daily_budget           胜出者 = 首个预算充足候选
-   idx_dim_lookup        超时/失败 → 兜底                    成交价 = min(胜出价, 次高价+最小加价)
-        │                     │                                    │
-        └─────────┬───────────┴────────────────────────────────────┘
-                  ▼
-            返回竞价结果（hasAd / winner / payPrice / cost）
-                  │
-        ┌─────────┴──────────────────────────────────────┐
-        ▼                                               ▼
-  enqueue → BidDetailBuffer                       publish → Kafka topic: bid_event
-  （本地有界队列，异步批量落 bid_log）            （acks=all，不可丢）
-                                                        │
-                                                        ▼
-                  ┌──────── Kafka 旁路消费组（M6：至少一次 + 幂等去重）────────┐
-                  ▼                          ▼                            ▼
-           hourly-preagg            billing-recon               freq-antifraud
-           bid_stat_hourly          billing_event               ad_freq
-           （小时级聚合）            （计费流水，不可丢）         （频次反作弊）
-           共用 processed_event 做幂等去重（INSERT IGNORE (event_id, grp)）
+                        ┌──────────── 主链路（同步，SLA 总预算 1000ms）────────────┐
+    流量方 ──POST /bid──► BidController
+                               │
+                               ▼
+                          BidService
+         ┌─────────────────────┼───────────────────────────────────┐
+         ▼                     ▼                                    ▼
+  ① 候选检索           ② 预算扣减(Redis)                   ③ 二价计费(Vickrey)
+    ad JOIN ad_target     Lua 原子扣减 daily_budget           胜出者 = 首个预算充足候选
+    idx_dim_lookup        超时/失败 → 兜底                    成交价 = min(胜出价, 次高价+最小加价)
+         │                     │                                    │
+         └─────────┬───────────┴────────────────────────────────────┘
+                   ▼
+             返回竞价结果（hasAd / winner / payPrice / cost）
+                   │
+         ┌─────────┴──────────────────────────────────────┐
+         ▼                                               ▼
+   enqueue → BidDetailBuffer                       publish → Kafka topic: bid_event
+   （本地有界队列，异步批量落 bid_log）            （acks=all，不可丢）
+                                                         │
+                                                         ▼
+                   ┌──────── Kafka 旁路消费组（M6：至少一次 + 幂等去重）────────┐
+                   ▼                          ▼                            ▼
+            hourly-preagg            billing-recon               freq-antifraud
+            bid_stat_hourly          billing_event               ad_freq
+            （小时级聚合）            （计费流水，不可丢）         （频次反作弊）
+            共用 processed_event 做幂等去重（INSERT IGNORE (event_id, grp)）
+```
+
+**后台侧（同源 8080，14 个 HTTP 接口）**
+
+```
+    广告主 ──浏览器 /#/...──► 投放后台 Vue（6 个产品页 + 3 个演示页）
+                                    │  authorization: <token>
+                                    ▼
+        ┌────────────────── Spring Boot :8080 ──────────────────┐
+        │  登录 1 · 广告管理 6 · 报表 3 · 演练 3 · 竞价 1         │
+        │  单拦截器查 Redis 会话 → UserHolder(ThreadLocal)         │
+        └───────┬──────────────────┬──────────────────┬─────────┘
+                ▼                  ▼                  ▼
+           MySQL 8 张表        Redis(String)      Kafka 3 消费组
+           归属校验 / 报表      预算 / 会话 / 缓存    lag 查询 / 暂停
 ```
 
 **数据分级（本项目最核心的取舍）**
 - **计费事件**走 Kafka，至少一次投递 + `processed_event` 幂等去重，**不可丢**。
 - **竞价明细**走本地有界队列（`BidDetailBuffer`），可丢、可采样，**绝不阻塞主链路**。
+- **报表数据**来自 `bid_stat_hourly` 小时汇总表，不扫 `bid_log` 全量明细；大盘结果在 Redis 做 60s 空值缓存，前端反复刷新不打库。
 
 ---
 
 ## 三、快速开始
 
-### 前置
-- Docker Desktop（建议 ≥ 8GB 内存：MySQL 装量 + Kafka + 宿主 JVM 同时跑）
-- JDK 17、Maven 3.9+
+### 环境准备
 
-### 1. 启动中间件
+确保本地开发环境已安装以下软件：
+
+- **JDK 17**
+- Maven 3.9+
+- Node.js 18+
+- pnpm 12
+- MySQL 8.0+
+- Redis 7（默认 6379 端口）
+- Kafka 3（KRaft 单节点）
+
+> MySQL / Redis / Kafka 本机安装、对接已有实例都可以，**Docker 不是必需的**。只有走下面「🐳 Docker 部署」那条路径时，才需要装 Docker Desktop（建议 ≥ 8GB 内存）来一键起这三个中间件。
+
+### 1. 克隆项目
+
 ```bash
-cd <项目根目录>
-docker compose up -d
-docker compose ps      # 三个容器 healthy 即可
+git clone https://github.com/ThatDayQwQ/rtb-ad-engine.git
+cd rtb-ad-engine
 ```
-> 默认 `docker-compose.yml` 使用 `rtb2-` 前缀（容器 `rtb2-mysql` / `rtb2-redis` / `rtb2-kafka`，卷 `mysql-data-rtb2` / `kafka-data-rtb2`），避免与你机器上已有的 `rtb` 实例端口冲突。
 
-### 2. 建表 + 造数
+### 2. 导入 SQL
+
+本机或已有 MySQL 实例：
+
+```bash
+# 不指定库名：all-schema.sql 自带 CREATE DATABASE + USE rtb，
+# seed-demo.sql 自带 USE rtb，库不存在时也能一次跑通
+mysql -h 127.0.0.1 -P 3306 -uroot -p < sql/all-schema.sql
+mysql -h 127.0.0.1 -P 3306 -uroot -p < sql/seed-demo.sql
+```
+
+用 Docker Compose 起中间件时，改用容器内执行：
+
 ```bash
 docker exec -i rtb2-mysql mysql -uroot rtb < sql/all-schema.sql
 docker exec -i rtb2-mysql mysql -uroot rtb < sql/seed-demo.sql
 ```
-- `all-schema.sql`：一次性建好全部 7 张表（含 `idx_dim_lookup` 关键索引），幂等可重跑。
-- `seed-demo.sql`：灌入 200 条广告 + 800 条定向条件，定向组合全覆盖，保证演示不会空广告。
 
-### 3. 启动应用
-```bash
-mvn spring-boot:run
-# 或：java -jar target/rtb-engine-0.1.0-M0.jar
+> `all-schema.sql` 建 8 张表，`seed-demo.sql` 灌 350 条广告 / 1400 条定向 / 2 个演示账户。
+> **用 `docker compose up -d` 起中间件时，首次空卷 MySQL 已自动执行这两个脚本，请跳过此步** —— 再导一次 `seed-demo.sql` 会主键冲突（它只 INSERT 不清表）。需要重灌用 `docker compose down -v` 再 `up`。
+> `all-schema.sql` 含 `DROP TABLE IF EXISTS`，**不要对已有数据的库执行**；端口与密码按第 3 步 yml 里填的保持一致。
+
+### 3. 在 yml 里配置中间件
+
+新建 `src/main/resources/application-local.yml`（已 gitignore），填入三个中间件的连接坐标：
+
+```yaml
+DB_HOST: 127.0.0.1
+DB_PORT: 3306
+DB_NAME: rtb
+
+spring:
+  datasource:
+    username: root
+    password: ""
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      # password: 1234        # 无密码时保持注释，否则会 NOAUTH
+  kafka:
+    bootstrap-servers: 127.0.0.1:9092
 ```
 
-> 连接坐标在 `src/main/resources/application.yml` 里已带默认值（指向本机 docker-compose），直接启动即可。
-> 想改本机 host / 端口 / 库名：新建 `src/main/resources/application-local.yml`（已 gitignore）并
-> 用 `-Dspring-boot.run.profiles=local` 激活，或直接注入环境变量；变量名见 `application.yml` 顶部注释。
+> `DB_HOST` / `DB_PORT` / `DB_NAME` 必须是**顶层 key**，缩进到 `spring:` 下面会变成 `spring.DB_HOST`，`application.yml` 里的 `${DB_HOST}` 占位符就取不到值。
+> `application.yml` 的 `password: ${DB_PASSWORD}` **没有默认值**，所以这里必须给 `spring.datasource.password`；本机 MySQL 空密码写 `""`。
+> 上面是中间件原生默认端口。**如果中间件用 `docker compose up -d` 起**，改成映射端口 `3307` / `6381` / `29092`（容器内仍是 3306 / 6379 / 9092）。
 
-### 4. 验证
+### 4. 启动
+
 ```bash
-curl http://127.0.0.1:8080/actuator/health
-curl -X POST http://127.0.0.1:8080/bid -H "Content-Type: application/json" \
-  -d '{"slotCode":"slot-01","region":"110000","age":28,"gender":1,"categoryCode":"travel"}'
+# 终端 1 · 后端
+mvn spring-boot:run -Dspring-boot.run.profiles=local
+
+# 终端 2 · 前端
+cd frontend
+pnpm install --frozen-lockfile
+pnpm dev
 ```
+
+> 后端 `http://127.0.0.1:8080`，前端 `http://127.0.0.1:5173`。Vite 把 `/admin` `/api` `/bid` `/actuator` 代理到 8080，同源、零 CORS。
+> 浏览器用 `13800000001 / 123456`（星野电商）登录；`13900000002 / 123456`（明德数科）用于演示越权 403。
+> 验证：`curl http://127.0.0.1:8080/actuator/health`；`POST /bid` 是唯一不需要 token 的业务接口，后台接口需带 `authorization: <token>`。
+
+---
+
+## 🐳 Docker 部署
+
+```bash
+docker compose --profile full up -d --build
+docker compose ps
+docker compose logs -f app
+```
+
+> 默认 `up -d` 只起三个中间件，加 `--profile full` 才把后端 app 一起起；app 会等 MySQL 建表灌数、Kafka 选主完成（`service_healthy`）后再启动。
+> 宿主 8080 已被占用时用 `APP_PORT=8081 docker compose --profile full up -d --build`。
+> 前端 `frontend/` 是独立工程，不在这个镜像里，另用 `pnpm dev` 或交给静态服务器 / 反代层，后端一行都不用改。
+
+手动构建：
+
+```bash
+docker build -t rtb2-app .
+docker compose up -d          # 先起中间件，创建 rtb2_default 网络
+docker run -d --name rtb2-app-manual --network rtb2_default -p 8080:8080 \
+  -e DB_HOST=mysql -e DB_PORT=3306 -e DB_NAME=rtb -e DB_USERNAME=root -e DB_PASSWORD= \
+  -e REDIS_HOST=redis -e REDIS_PORT=6379 \
+  -e KAFKA_BOOTSTRAP_SERVERS=kafka:9092 \
+  rtb2-app
+```
+
+> 容器之间用 compose 服务名互连（`mysql` / `redis` / `kafka`），不是宿主映射端口。`DB_PASSWORD` 必须给，哪怕是空串。
+> compose 里 app 的容器名是 `rtb2-app`，手动 `docker run` 请换个名字避免冲突。
 
 ---
 
 ## 四、核心设计亮点（里程碑）
 
-- **候选检索**：
+- **候选检索**：`ad JOIN ad_target` 在 SQL 内完成定向过滤与出价排序；`MAX_EXECUTION_TIME(800)` 把超时下沉到 MySQL 服务端，M1 刻意保留全表扫描作为慢基线。
 - **二价竞价（Vickrey）**：成交价 = min(胜出者出价, 次高出价 + 最小加价)，对广告主更友好。
-- **超时 + 独立熔断 + 兜底**：总预算 1000ms（DB 800ms / Redis 200ms）；DB、Redis 各自独立熔断器（连续失败 5 次 OPEN，冷却 5s 后自愈）；任何依赖故障统一收敛到「兜底广告」，绝不返回空。
+- **超时 + 独立熔断 + 兜底**：总预算 1000ms（DB 800ms / Redis 200ms）；DB、Redis 各自独立熔断器（慢调用比例模式，互不影响）；任何依赖故障统一收敛到「兜底广告」，绝不返回空。
+- **预算防超投**：一段 14 行 Lua 脚本把「读余额 → 校验 → `DECRBY` → `INCRBY`」收进 Redis 单线程原子执行，金额统一以「分」存储避免浮点误差；`status=3` 由有界队列异步回写。
 - **Kafka 旁路三消费组**：`hourly-preagg` / `billing-recon` / `freq-antifraud` 分别做聚合、计费流水、反作弊；手动提交位点 + `processed_event` 幂等去重，保证「至少一次 + 最终只生效一次」。
 - **竞价明细异步批量落库**：`BidDetailBuffer` 使用本地有界队列（容量 1 万，攒 500 条 **或** 200ms 触发一次 `batchUpdate`）。
+- **登录与归属校验**：手机号 + 密码换 UUID token，会话以 JSON String 存 Redis（30 分钟 TTL，每次请求滑动续期）；单拦截器注入 `ThreadLocal`，`AdAdminService` 的 create/page 用会话值**覆盖**入参，detail/update/delete/changeStatus 比对**库里那行**的归属，不符返回 403。
+- **三个只读查询 + 空值缓存**：大盘 / 竞价明细 / 账单；`bid_stat_hourly` 无 `advertiser_id` 列，一律「先查 `ad.id` 集合 → `ad_id IN (...)`」聚合，明细用 `(bid_at,id)` 游标翻页不 `OFFSET`；大盘缓存查不到也写 `{}`，TTL 60s + 随机抖动防穿透与雪崩。
+- **商业化投放后台**：Vue 3 + Element Plus 搭的桌面工作台，登录 / 数据大盘 / 广告计划 / 花费与账单接真实接口，竞价模拟台与 Kafka 演练单独成区；除布局容器、`el-*` 薄包装和 ECharts 包装外不手写基础组件。

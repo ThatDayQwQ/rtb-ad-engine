@@ -3,16 +3,20 @@
 -- =====================================================================
 -- 用途：本地演示 / 自测时快速灌入少量数据。只造「竞价主链路」需要的
 --       两张表：
---         ad          —— 广告（约 200 条）
---         ad_target   —— 定向条件倒排（每条广告 4 条，约 800 条）
+--         ad          —— 广告（约 350 条）
+--         ad_target   —— 定向条件倒排（每条广告 4 条，约 1400 条）
 --       其余表（bid_log / billing_event / bid_stat_hourly /
 --       processed_event / ad_freq）由应用在竞价 / 消费过程中自行写入，
 --       无需预灌。
 --
 -- 覆盖性保证：每条广告的 4 个定向维度（地域/年龄/性别/兴趣）由 n 的
---       取模枚举而成，200 条广告恰好铺满 5×4×2×5 = 200 种组合，
+--       混合基数取模枚举而成，350 条广告恰好铺满 5×7×2×5 = 350 种组合，
 --       因此任意 (region,age,gender,interest) 请求都能命中候选，演示不会
 --       出现「空广告」。
+--
+-- 年龄段口径必须与 TargetingMapper.java 的 7 个桶完全一致
+--       （18-24 / 25-30 / 31-35 / 36-40 / 41-45 / 46-50 / 51+），
+--       否则 age>=31 的竞价请求换算出库里不存在的桶，JOIN 不到候选 → 静默走兜底。
 --
 -- 调量：改顶部 @seed_cnt 一个数即可（5 处 CTE 上限会一起跟着变）。
 --       注意 MySQL 默认 cte_max_recursion_depth=1000，超过需先
@@ -34,7 +38,8 @@
 USE rtb;
 
 -- 造数总量（改这一个地方即可调量）
-SET @seed_cnt = 200;
+-- 350 = 5 地域 × 7 年龄段 × 2 性别 × 5 兴趣，恰好铺满全部组合
+SET @seed_cnt = 350;
 
 -- ---------------------------------------------------------------------
 -- 1) 造 ad：@seed_cnt 条广告
@@ -60,11 +65,13 @@ FROM seq;
 -- ---------------------------------------------------------------------
 -- 2) 造 ad_target：每条广告 4 条定向（地域 / 年龄 / 性别 / 兴趣）
 --    dim_type: 1地域 2年龄段 3性别 4兴趣
---    组合枚举公式（保证 200 条铺满全部组合）：
+--    组合枚举公式（混合基数，保证 350 条铺满全部组合）：
 --      r = n % 5            -> 5 个地域
---      a = (n DIV 5) % 4    -> 4 个年龄段
---      g = (n DIV 20) % 2   -> 2 个性别
---      i = (n DIV 40) % 5   -> 5 个兴趣
+--      a = (n DIV 5) % 7    -> 7 个年龄段
+--      g = (n DIV 35) % 2   -> 2 个性别
+--      i = (n DIV 70) % 5   -> 5 个兴趣
+--    基数累乘 5 → 35 → 70 → 350，除数必须跟着年龄段数量从 4 改成 7，
+--    否则后两个维度会与年龄段错拍，无法铺满笛卡尔积。
 -- ---------------------------------------------------------------------
 
 -- 2.1 地域（dim_type=1）
@@ -80,7 +87,8 @@ INSERT INTO ad_target (ad_id, dim_type, dim_value)
 WITH RECURSIVE seq(n) AS (
   SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < @seed_cnt
 )
-SELECT n, 2, ELT(1 + ((n DIV 5) MOD 4), '18-24','25-30','31-40','41-50')
+SELECT n, 2, ELT(1 + ((n DIV 5) MOD 7),
+                 '18-24','25-30','31-35','36-40','41-45','46-50','51+')
 FROM seq;
 
 -- 2.3 性别（dim_type=3）
@@ -88,7 +96,7 @@ INSERT INTO ad_target (ad_id, dim_type, dim_value)
 WITH RECURSIVE seq(n) AS (
   SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < @seed_cnt
 )
-SELECT n, 3, ELT(1 + ((n DIV 20) MOD 2), 'male','female')
+SELECT n, 3, ELT(1 + ((n DIV 35) MOD 2), 'male','female')
 FROM seq;
 
 -- 2.4 兴趣（dim_type=4）
@@ -96,7 +104,7 @@ INSERT INTO ad_target (ad_id, dim_type, dim_value)
 WITH RECURSIVE seq(n) AS (
   SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < @seed_cnt
 )
-SELECT n, 4, ELT(1 + ((n DIV 40) MOD 5), '数码科技','游戏','教育','电商','旅游')
+SELECT n, 4, ELT(1 + ((n DIV 70) MOD 5), '数码科技','游戏','教育','电商','旅游')
 FROM seq;
 
 -- ---------------------------------------------------------------------
@@ -109,8 +117,8 @@ INSERT INTO advertiser (id, name, phone, password, status) VALUES
 
 -- ---------------------------------------------------------------------
 -- 验证（取消注释执行）：
---   SELECT COUNT(*) FROM ad;            -- 应 = @seed_cnt (默认 200)
---   SELECT COUNT(*) FROM ad_target;     -- 应 = @seed_cnt * 4 (默认 800)
+--   SELECT COUNT(*) FROM ad;            -- 应 = @seed_cnt (默认 350)
+--   SELECT COUNT(*) FROM ad_target;     -- 应 = @seed_cnt * 4 (默认 1400)
 --   SELECT * FROM ad LIMIT 5;
 --   SELECT dim_type, dim_value, COUNT(*) FROM ad_target GROUP BY dim_type, dim_value ORDER BY dim_type, dim_value;
 -- ---------------------------------------------------------------------

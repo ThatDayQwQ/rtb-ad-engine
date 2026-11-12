@@ -169,7 +169,7 @@ const REGIONS = [
   { value: '510100', label: '成都' },
   { value: '330100', label: '杭州' }
 ]
-const AGE_BUCKETS = ['18-24', '25-30', '31-40', '41-50']
+const AGE_BUCKETS = ['18-24', '25-30', '31-35', '36-40', '41-45', '46-50', '51+']
 const CATEGORIES = [
   { value: 'edu', label: '教育' },
   { value: 'ecom', label: '电商' },
@@ -193,8 +193,8 @@ interface Preset {
 const PRESETS: Preset[] = [
   { name: '北京 · 25-30 · 女', slotCode: 'news_feed_top', region: '110000', ageBucket: '25-30', gender: 2, categoryCode: '' },
   { name: '上海 · 18-24 · 女 · 电商', slotCode: 'news_feed_top', region: '310000', ageBucket: '18-24', gender: 2, categoryCode: 'ecom' },
-  { name: '北京 · 31-40 · 男 · 教育', slotCode: 'video_preroll', region: '110000', ageBucket: '31-40', gender: 1, categoryCode: 'edu' },
-  { name: '广州 · 41-50 · 男', slotCode: 'splash', region: '440100', ageBucket: '41-50', gender: 1, categoryCode: '' }
+  { name: '北京 · 31-35 · 男 · 教育', slotCode: 'video_preroll', region: '110000', ageBucket: '31-35', gender: 1, categoryCode: 'edu' },
+  { name: '广州 · 46-50 · 男', slotCode: 'splash', region: '440100', ageBucket: '46-50', gender: 1, categoryCode: '' }
 ]
 
 const form = reactive({

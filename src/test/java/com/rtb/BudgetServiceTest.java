@@ -25,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>直接验证 M3 Lua 原子扣减的两种结果：
  * ① 预算充足 -> 返回 true 且余额按分精确扣减；
- * ② 余额不足 -> 返回 false 且回写 MySQL status=3（检索阶段即被排除）。
+ * ② 余额不足 -> 返回 false，且<b>不写 MySQL</b>（M7 职责解耦后，status=3 由
+ *    {@code BidService} → {@code ExhaustedBuffer} 异步回写，deduct() 只做 Redis 扣减）。
  *
  * <p>真连 Kafka：上下文含 Kafka 生产者/消费者与 {@code KafkaAdmin}（建 topic），
  * 故需 Kafka broker 可用（本地 docker-compose / CI services）。
@@ -74,12 +75,19 @@ class BudgetServiceTest {
     }
 
     @Test
-    void deduct_failsAndMarksExhaustedWhenBudgetInsufficient() {
+    void deduct_failsWithoutWritingDbWhenBudgetInsufficient() {
         boolean ok = budgetService.deduct(900011L, new BigDecimal("0.01"), new BigDecimal("5.00"));
         assertFalse(ok, "余额不足应扣减失败");
 
+        // M7 职责解耦：deduct() 只做 Redis 原子扣减，status=3 改由
+        // BidService → ExhaustedBuffer 在脱离 Redis 超时/熔断的上下文里异步回写。
+        // 因此这里直接调 deduct() 时，DB 里的 status 必须仍是 1。
         Integer status = jdbcTemplate.queryForObject(
                 "SELECT status FROM ad WHERE id = 900011", Integer.class);
-        assertEquals(3, status, "余额不足应回写 status=3");
+        assertEquals(1, status, "deduct() 不应直接写 status=3");
+
+        // 扣减失败时余额不能被扣走（Lua 返回 0 分支不执行 DECRBY/INCRBY）
+        BigDecimal balance = budgetService.getBalance(900011L, new BigDecimal("0.01"));
+        assertEquals(0, balance.compareTo(new BigDecimal("0.01")), "余额不足时余额应保持不变");
     }
 }

@@ -1,0 +1,142 @@
+name: CI
+
+# 触发时机：任意分支 push / 开 PR / 手动触发
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # =====================================================================
+  # 后端：真连 MySQL / Redis / Kafka 跑 mvn test（不 mock 任何中间件）
+  # =====================================================================
+  backend:
+    runs-on: ubuntu-latest          # 自带 Docker，支持 services
+
+    # application.yml 里 password: ${DB_PASSWORD} 没有默认值。
+    # clone 者没有 application-local.yml（已 gitignore），必须显式给空串，
+    # 否则 Spring 启动时报 Could not resolve placeholder 'DB_PASSWORD'。
+    env:
+      DB_PASSWORD: ""
+
+    services:
+      # —— MySQL：与 docker-compose 一致（空密码 + rtb 库）——
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: rtb
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+      # —— Redis ——
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+      # —— Kafka（KRaft 单节点）——
+      # ADVERTISED_LISTENERS 必须是 localhost：测试 JVM 跑在 runner 宿主上，
+      # 不是容器内；广播容器内部主机名会报
+      # "Connection to node -1 could not be established"。
+      # 注意与 docker-compose 的「双 listener」写法不同：compose 里 app 也进容器，
+      # 所以需要 PLAINTEXT://kafka:9092 供内网 + PLAINTEXT_HOST 供宿主；
+      # CI 只有宿主一侧，单 listener 即可。
+      kafka:
+        image: apache/kafka:3.7.0
+        env:
+          CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
+          KAFKA_NODE_ID: "1"
+          KAFKA_PROCESS_ROLES: "broker,controller"
+          KAFKA_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+          KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://localhost:9092"
+          KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+          KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
+          KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+          # 单节点：副本/ISR 必须为 1，否则建 topic / 写会失败
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd="/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval=15s
+          --health-timeout=10s
+          --health-retries=10
+          --health-start-period=30s
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven            # 缓存 ~/.m2，加速依赖下载
+
+      - name: Install MySQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y default-mysql-client
+
+      - name: Init schema
+        run: mysql -h 127.0.0.1 -uroot rtb < sql/all-schema.sql
+
+      # B0 登录改造后 AuthFlowTest 要登录，2 个演示账户与广告数据都在
+      # seed-demo.sql 里；只建表会让登录测试 400「手机号未注册」。
+      - name: Seed demo data
+        run: mysql -h 127.0.0.1 -uroot rtb < sql/seed-demo.sql
+
+      - name: Run tests
+        run: mvn -B test
+
+  # =====================================================================
+  # 前端：只做类型检查 + 生产构建，不需要任何中间件
+  # =====================================================================
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          # 显式锁版本：不在 package.json 里写 packageManager，
+          # 否则 pnpm 12 会把自身作为依赖写进 lockfile（自管理特性），
+          # 把 lockfile 撑成双 YAML 文档，平白多出 158 行。
+          version: 12.18.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # build 脚本内含 vue-tsc --noEmit，类型检查失败会直接让这一步红
+      - name: Type check and build
+        run: pnpm build

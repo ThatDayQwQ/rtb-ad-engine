@@ -169,7 +169,7 @@ const REGIONS = [
   { value: '510100', label: '成都' },
   { value: '330100', label: '杭州' }
 ]
-const AGE_BUCKETS = ['18-24', '25-30', '31-40', '41-50']
+const AGE_BUCKETS = ['18-24', '25-30', '31-35', '36-40', '41-45', '46-50', '51+']
 
 const form = reactive({
   title: '',
