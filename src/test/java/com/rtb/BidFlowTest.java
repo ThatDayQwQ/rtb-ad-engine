@@ -29,7 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>断言覆盖两层：
  * <ul>
  *   <li>同步链路：{@code /bid} 返回胜出者 900002、二价 {@code priceMode=1}；
- *       余额不足的 900001 在扣减失败后回写 {@code status=3}；</li>
+ *       余额不足的 900001 由 {@code ExhaustedBuffer} 后台线程<b>异步</b>回写 {@code status=3}
+ *       （M7 职责解耦后不在同步链路里写），断言用轮询等待；</li>
  *   <li>异步旁路：一条 {@code bid_event} 被三个消费组真实消费，分别落
  *       {@code billing_event} / {@code bid_stat_hourly} / {@code ad_freq}。</li>
  * </ul>
@@ -81,10 +82,9 @@ class BidFlowTest {
                 .andExpect(jsonPath("$.data.priceMode").value(1))
                 .andExpect(jsonPath("$.data.candidateCnt").value(2));
 
-        // 同步链路：余额不足的高出价广告（900001）应在扣减失败后回写 status=3
-        Integer status = jdbcTemplate.queryForObject(
-                "SELECT status FROM ad WHERE id = 900001", Integer.class);
-        assertEquals(3, status, "预算耗尽应回写 status=3");
+        // 同步链路：余额不足的高出价广告（900001）扣减失败后，由 ExhaustedBuffer
+        // 后台线程异步回写 status=3（M7 后不在 /bid 同步链路里写），轮询等待落库
+        awaitAdStatus(900001L, 3);
 
         // 异步旁路：三个消费组各自消费同一条 bid_event（真投真消费）
         awaitRowsByAdId("billing_event", "billing-recon");
@@ -129,6 +129,29 @@ class BidFlowTest {
                         .content("{\"region\":\"440318\","))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400));
+    }
+
+    /**
+     * 轮询等待 {@code ExhaustedBuffer} 后台线程把 status=expected 回写完成。
+     *
+     * <p>M7 后 status=3 的回写不在 /bid 同步链路里：请求线程只做一次 enqueue，
+     * 常驻 flusher 线程攒批（BATCH_SIZE=100 或 FLUSH_MS=50ms）后批量 UPDATE。
+     * 立即断言会与后台刷盘竞态——本机线程调度凑巧能过，CI 冷启动必输
+     * （CI 首跑实翻车点：expected 3 but was 1）。
+     */
+    private void awaitAdStatus(long adId, int expected) throws InterruptedException {
+        String sql = "SELECT status FROM ad WHERE id = " + adId;
+        long deadline = System.currentTimeMillis() + AWAIT_TIMEOUT_MS;
+        Integer status = null;
+        while (System.currentTimeMillis() < deadline) {
+            status = jdbcTemplate.queryForObject(sql, Integer.class);
+            if (status != null && status == expected) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        assertEquals(expected, status, "ExhaustedBuffer 未在 " + AWAIT_TIMEOUT_MS
+                + "ms 内把 ad " + adId + " 回写为 status=" + expected);
     }
 
     /** 轮询等待指定消费组把本轮事件（ad_id=900002）落库；超时则失败并指出是哪个组。 */
