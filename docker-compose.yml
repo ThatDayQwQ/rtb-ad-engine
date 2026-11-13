@@ -30,8 +30,9 @@ services:
     container_name: rtb2-mysql
     restart: unless-stopped
     ports:
-      # 宿主 3306 常被本机 MySQL 占用，用 3307 避开；容器内仍是 3306
-      - "3307:3306"
+      # 只绑回环：中间件不暴露到公网。宿主 3306 常被本机 MySQL 占用，用 3307 避开；
+      # 容器内仍是 3306。公网部署时前端/后端都只经 nginx 或 app 容器对外。
+      - "127.0.0.1:${MYSQL_PORT:-3307}:3306"
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
       MYSQL_ROOT_HOST: "%"
@@ -70,8 +71,8 @@ services:
     container_name: rtb2-redis
     restart: unless-stopped
     ports:
-      # 宿主 6381：既避开默认 6379，也不与 VM 上的 6380 冲突
-      - "6381:6379"
+      # 只绑回环，不暴露到公网。宿主 6381：既避开默认 6379，也不与 VM 上的 6380 冲突
+      - "127.0.0.1:${REDIS_PORT:-6381}:6379"
     command:
       - redis-server
       - --appendonly
@@ -109,7 +110,8 @@ services:
     container_name: rtb2-kafka
     restart: unless-stopped
     ports:
-      - "29092:29092"
+      # 只绑回环。宿主用 localhost:29092 连（对应 PLAINTEXT_HOST listener）
+      - "127.0.0.1:${KAFKA_PORT:-29092}:29092"
     environment:
       CLUSTER_ID: "MkU3OEVBNTcwNTJENDM2Qk"
       KAFKA_NODE_ID: "1"
@@ -155,9 +157,11 @@ services:
       kafka:
         condition: service_healthy
     ports:
-      # 默认 8080 与 Vite proxy 的 target 对齐；宿主已被占用时可覆盖：
+      # 后端只绑回环，不直接对公网暴露。
+      # web(nginx) 容器在 compose 内网直连 app:8080，不需要经宿主端口；
+      # 这里保留映射是给「不用 web 服务、单独调试后端」的场景：
       #   APP_PORT=8081 docker compose --profile full up -d --build
-      - "${APP_PORT:-8080}:8080"
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
     environment:
       # 容器内一律用 compose 服务名做主机，端口是容器内端口
       DB_HOST: mysql
@@ -177,6 +181,31 @@ services:
       timeout: 5s
       retries: 12
       start_period: 40s
+
+  # ---------------------------------------------------------------------
+  # web · 前端 + 反向代理（可选，--profile full 才起）
+  #
+  # nginx 容器同时干两件事：
+  #   1) 托管前端构建产物（frontend/Dockerfile 里 node 构建 → nginx runtime）
+  #   2) 把 /admin /api /bid /actuator 反代到 app:8080
+  #
+  # 浏览器只认 nginx 这一个 origin → 前端 baseURL 留空走相对路径 → 同源零 CORS。
+  # 对外只暴露这一个端口，app / mysql / redis / kafka 都不出网。
+  # ---------------------------------------------------------------------
+  web:
+    profiles: ["full"]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: rtb2-web:local
+    container_name: rtb2-web
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      # 唯一对公网开放的端口；宿主 80 被占时用 WEB_PORT=8080 之类覆盖
+      - "${WEB_PORT:-80}:80"
 
 volumes:
   mysql-data-rtb2:

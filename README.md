@@ -167,21 +167,44 @@ pnpm dev
 ## 🐳 Docker 部署
 
 ```bash
+git clone https://github.com/ThatDayQwQ/rtb-ad-engine.git
+cd rtb-ad-engine
 docker compose --profile full up -d --build
-docker compose ps
-docker compose logs -f app
+docker compose ps              # 五个服务：mysql / redis / kafka / app / web
 ```
 
-> 默认 `up -d` 只起三个中间件，加 `--profile full` 才把后端 app 一起起；app 会等 MySQL 建表灌数、Kafka 选主完成（`service_healthy`）后再启动。
-> 宿主 8080 已被占用时用 `APP_PORT=8081 docker compose --profile full up -d --build`。
-> 前端 `frontend/` 是独立工程，不在这个镜像里，另用 `pnpm dev` 或交给静态服务器 / 反代层，后端一行都不用改。
+打开 `http://<服务器IP>` 即可用（`WEB_PORT=80` 是唯一对外开放的端口）。
+
+```bash
+docker compose logs -f app     # 后端日志
+docker compose logs -f web     # nginx 日志
+docker compose down            # 停止，保留数据卷
+docker compose down -v         # 停止并删卷（下次 up 会重建表 + 重新灌数）
+```
+
+> **默认 `up -d` 只起三个中间件**，`--profile full` 才把后端 app 和前端 web 一起起。
+> app 会等 MySQL 建表灌数、Kafka 选主完成（`service_healthy`）后再启动；web 再等 app healthy。
+> **首次空卷时 MySQL 自动执行 `sql/all-schema.sql` + `sql/seed-demo.sql`**，不需要手工导 SQL。
+> 宿主 80 端口被占用时用 `WEB_PORT=8080 docker compose --profile full up -d --build`。
+>
+> **五个服务的分工**：
+>
+> | 服务 | 镜像 | 端口 | 职责 |
+> |---|---|---|---|
+> | mysql / redis / kafka | 官方镜像 | 仅 `127.0.0.1` | 中间件，不出网 |
+> | app | 本仓库 `Dockerfile`（JDK 17 多阶段） | 仅 `127.0.0.1` | Spring Boot，14 个接口 |
+> | web | `frontend/Dockerfile`（node 构建 → nginx） | **公网 80** | 托管前端 + 反代 `/admin` `/api` `/bid` `/actuator/health` |
+>
+> 浏览器只认 nginx 这一个 origin，所以前端 `VITE_API_BASE` 留空走相对路径即可，**同源零 CORS**。
+> nginx 只放行 `/actuator/health`，不代理整个 `/actuator/`——后者的 `/env` `/beans` 等端点会泄露数据库地址等敏感配置。
 
 手动构建：
 
 ```bash
-docker build -t rtb2-app .
-docker compose up -d          # 先起中间件，创建 rtb2_default 网络
-docker run -d --name rtb2-app-manual --network rtb2_default -p 8080:8080 \
+docker build -t rtb2-app .                 # 后端
+docker build -t rtb2-web -f frontend/Dockerfile frontend/   # 前端
+docker compose up -d                        # 起中间件，创建 rtb2_default 网络
+docker run -d --name rtb2-app-manual --network rtb2_default -p 127.0.0.1:8080:8080 \
   -e DB_HOST=mysql -e DB_PORT=3306 -e DB_NAME=rtb -e DB_USERNAME=root -e DB_PASSWORD= \
   -e REDIS_HOST=redis -e REDIS_PORT=6379 \
   -e KAFKA_BOOTSTRAP_SERVERS=kafka:9092 \
@@ -190,6 +213,7 @@ docker run -d --name rtb2-app-manual --network rtb2_default -p 8080:8080 \
 
 > 容器之间用 compose 服务名互连（`mysql` / `redis` / `kafka`），不是宿主映射端口。`DB_PASSWORD` 必须给，哪怕是空串。
 > compose 里 app 的容器名是 `rtb2-app`，手动 `docker run` 请换个名字避免冲突。
+> 前端镜像的构建上下文是 `frontend/` 目录，所以是 `-f frontend/Dockerfile frontend/`，别写成仓库根目录。
 
 ---
 

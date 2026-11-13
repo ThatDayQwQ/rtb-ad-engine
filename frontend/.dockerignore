@@ -1,0 +1,6 @@
+# 前端构建上下文：挡掉本机依赖与产物
+node_modules/
+dist/
+.vite/
+*.log
+*.local
