@@ -1,0 +1,42 @@
+{
+  "meta": {
+    "script": "bench_qps_clean",
+    "recorded_at": "2026-12-02T14:39:50",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "levels": [
+      {
+        "concurrency": 1,
+        "total_qps": 15.7,
+        "effective_qps": 15.7,
+        "success_pct": 100.0,
+        "p50_ms": 62,
+        "p95_ms": 103,
+        "p99_ms": 114
+      },
+      {
+        "concurrency": 8,
+        "total_qps": 36.3,
+        "effective_qps": 36.3,
+        "success_pct": 100.0,
+        "p50_ms": 196,
+        "p95_ms": 373,
+        "p99_ms": 454
+      },
+      {
+        "concurrency": 32,
+        "total_qps": 70.4,
+        "effective_qps": 42.9,
+        "success_pct": 61.0,
+        "p50_ms": 578,
+        "p95_ms": 951,
+        "p99_ms": 982
+      }
+    ],
+    "note": "effective_qps = 非兜底请求数/墙钟；32 并发时 39% 请求触发 800ms 超时闸门"
+  },
+  "details": []
+}

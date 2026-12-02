@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "script": "bench_price_clean",
+    "recorded_at": "2026-12-02T14:39:50",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "samples": 300,
+    "fallback": 0,
+    "errors": 0,
+    "avg_discount_pct": 12.02,
+    "median_discount_pct": 9.8,
+    "p25_discount_pct": 2.4,
+    "p75_discount_pct": 19.51,
+    "discount_rate_pct": 89.3,
+    "note": "buffer_pool=768M, ANALYZE done, 0 fallback"
+  },
+  "details": []
+}

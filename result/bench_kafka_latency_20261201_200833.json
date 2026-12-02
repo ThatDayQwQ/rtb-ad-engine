@@ -1,0 +1,22 @@
+{
+  "meta": {
+    "script": "bench_kafka_latency",
+    "recorded_at": "2026-12-01T20:08:33",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "events": 50,
+    "sent_ok": 50,
+    "send_wall_sec": 40.72,
+    "send_qps": 1.23,
+    "billing_event_added": 50,
+    "publish_to_landed_sec": 0.08,
+    "poll_interval_sec": 0.2,
+    "all_landed": true,
+    "bid_stat_hourly_total": 96,
+    "ad_freq_total": 86
+  },
+  "details": []
+}

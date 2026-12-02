@@ -57,7 +57,12 @@ SELECT
   CONCAT('创意标题-', n),                          -- title
   CONCAT('https://cdn.example.com/creative/', n, '.jpg'),  -- creative_url
   ELT(1 + (n MOD 8), 'news','game','edu','finance','ecom','travel','auto','health'),  -- category_code（Zipf 近似）
-  ROUND(0.50 + (n MOD 20) * 0.10, 4),             -- bid：0.50 ~ 2.40
+  -- bid：0.50 ~ 2.80。
+  -- ⚠ 第二个加项 ((n DIV 40) MOD 5)*0.10 不能删：
+  --   同一组定向候选的广告 id 相差 40（LCM(5,35,70)=70 与 40 的周期重合），
+  --   只用 (n MOD 20) 会让同组 5 条广告出价完全相同 → 次高价=自身出价 →
+  --   二价永远等于一价，Vickrey 降幅恒为 0，二价机制不可观测。
+  ROUND(0.50 + (n MOD 20) * 0.10 + ((n DIV 40) MOD 5) * 0.10, 4),  -- bid
   ELT(1 + (n MOD 5), 1000.00, 5000.00, 10000.00, 50000.00, 100000.00),  -- daily_budget（离散档位）
   1                                               -- status：演示默认全在投；暂停/耗尽用上面的 UPDATE 模拟
 FROM seq;

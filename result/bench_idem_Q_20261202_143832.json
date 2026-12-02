@@ -1,0 +1,41 @@
+{
+  "meta": {
+    "script": "bench_idem_Q",
+    "recorded_at": "2026-12-02T14:38:32",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "Q": [
+      {
+        "concurrency": 1,
+        "qps": 27.6,
+        "p50_ms": 31.8,
+        "p95_ms": 70.9,
+        "p99_ms": 94.2,
+        "http200": 200,
+        "http409": 0
+      },
+      {
+        "concurrency": 8,
+        "qps": 87.4,
+        "p50_ms": 82.6,
+        "p95_ms": 179.9,
+        "p99_ms": 195.8,
+        "http200": 200,
+        "http409": 0
+      },
+      {
+        "concurrency": 32,
+        "qps": 136.8,
+        "p50_ms": 201.1,
+        "p95_ms": 400.2,
+        "p99_ms": 474.5,
+        "http200": 200,
+        "http409": 0
+      }
+    ]
+  },
+  "details": []
+}

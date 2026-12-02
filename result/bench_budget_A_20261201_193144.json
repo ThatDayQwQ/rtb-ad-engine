@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "script": "bench_budget_A",
+    "recorded_at": "2026-12-01T19:31:44",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "spent": 1000,
+    "billing": 10,
+    "budget": 0,
+    "status": "3",
+    "wall_sec": 3.66,
+    "qps": 54.6,
+    "scenario": "A"
+  },
+  "details": []
+}

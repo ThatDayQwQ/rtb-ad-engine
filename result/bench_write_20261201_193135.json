@@ -1,0 +1,17 @@
+{
+  "meta": {
+    "script": "bench_write",
+    "recorded_at": "2026-12-01T19:31:35",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "rows": 5000,
+    "batch_size": 500,
+    "single_insert_rows_per_sec": 552,
+    "batch_insert_rows_per_sec": 13742,
+    "speedup": 24.9
+  },
+  "details": []
+}

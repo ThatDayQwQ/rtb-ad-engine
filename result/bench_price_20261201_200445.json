@@ -1,0 +1,144 @@
+{
+  "meta": {
+    "script": "bench_price",
+    "recorded_at": "2026-12-01T20:04:45",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "samples": 748,
+    "failed": 0,
+    "avg_winner_bid_yuan": 1.5615,
+    "avg_pay_price_yuan": 1.3526,
+    "avg_discount_pct": 7.55,
+    "median_discount_pct": 5.29,
+    "p25_discount_pct": 0.0,
+    "p75_discount_pct": 10.0,
+    "discount_rate_pct": 66.8,
+    "candidate_p50": 0,
+    "candidate_p90": 0
+  },
+  "details": [
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 1.51,
+      "cnt": 0,
+      "disc": 84.8848848848849
+    },
+    {
+      "bid": 9.99,
+      "pay": 9.99,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 9.99,
+      "pay": 9.99,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 9.99,
+      "pay": 9.99,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 2.2,
+      "pay": 2.2,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 1.0,
+      "pay": 1.0,
+      "cnt": 0,
+      "disc": 0.0
+    },
+    {
+      "bid": 0.9,
+      "pay": 0.9,
+      "cnt": 0,
+      "disc": 0.0
+    }
+  ]
+}

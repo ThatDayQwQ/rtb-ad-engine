@@ -1,0 +1,67 @@
+{
+  "meta": {
+    "script": "bench_idem_all",
+    "recorded_at": "2026-12-01T20:05:46",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "I1": {
+      "charged": 1,
+      "replay": 9,
+      "409": 0,
+      "spent": 100,
+      "billing": 1
+    },
+    "I2": {
+      "charged": 1,
+      "replay": 9,
+      "409": 0,
+      "spent": 100,
+      "billing": 1
+    },
+    "I3": {
+      "first": 200,
+      "second": 409,
+      "msg": "幂等键已被不同请求使用，请更换 requestId"
+    },
+    "I4": {
+      "charged": 10,
+      "replay": 0,
+      "409": 0,
+      "spent": 1000,
+      "billing": 10
+    },
+    "Q": [
+      {
+        "concurrency": 1,
+        "qps": 39.0,
+        "p50_ms": 28.1,
+        "p95_ms": 38.7,
+        "p99_ms": 46.1,
+        "http200": 200,
+        "http409": 0
+      },
+      {
+        "concurrency": 8,
+        "qps": 169.2,
+        "p50_ms": 42.9,
+        "p95_ms": 78.8,
+        "p99_ms": 93.4,
+        "http200": 200,
+        "http409": 0
+      },
+      {
+        "concurrency": 32,
+        "qps": 204.4,
+        "p50_ms": 127.0,
+        "p95_ms": 262.5,
+        "p99_ms": 317.1,
+        "http200": 200,
+        "http409": 0
+      }
+    ]
+  },
+  "details": []
+}

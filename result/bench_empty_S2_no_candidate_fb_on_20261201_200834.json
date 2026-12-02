@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "script": "bench_empty_S2_no_candidate_fb_on",
+    "recorded_at": "2026-12-01T20:08:34",
+    "target": "http://192.168.100.128:8080",
+    "dataset": "ad=500000 / ad_target=6435539",
+    "environment": "VMware Ubuntu 25.10, 4 vCPU / 3.3GB RAM, JDK17 -Xmx384m, MySQL 9.7.0 / Redis 7.4.7 / Kafka 3.7.0"
+  },
+  "summary": {
+    "region": "999999",
+    "total": 100,
+    "empty": 0,
+    "empty_pct": 0.0,
+    "fallback": 100,
+    "fallback_pct": 100.0,
+    "normal": 0,
+    "errors": 0,
+    "scenario_tag": "S2_no_candidate_fb_on"
+  },
+  "details": []
+}

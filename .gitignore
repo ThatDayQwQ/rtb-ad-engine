@@ -7,6 +7,9 @@
 !/tools/
 !/prototype/
 !/frontend/
+# 测试脚本产出的 JSON 结果，随仓库走，便于面试官核对
+!/result/
+!/result/**/
 !/.github/
 
 # 个人学习笔记 / 面试准备资料：仅本地留存，不随仓库公开。

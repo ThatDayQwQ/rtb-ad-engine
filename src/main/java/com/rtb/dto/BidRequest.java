@@ -44,6 +44,20 @@ public class BidRequest {
     private String categoryCode;
 
     /**
+     * 客户端幂等键（可选）。
+     *
+     * <p>同一业务请求重试时必须传同一个值：首次会正常竞价并扣费，
+     * 后续重复提交直接回放首次结果，不再扣费。
+     *
+     * <p>不传则服务端每次生成 UUID，<b>没有幂等保证</b>（保持对旧调用方兼容）。
+     */
+    @jakarta.validation.constraints.Size(max = 64, message = "长度不能超过 64")
+    @jakarta.validation.constraints.Pattern(
+            regexp = "^[A-Za-z0-9_-]{8,64}$",
+            message = "只能由字母/数字/_/- 组成，长度 8~64")
+    private String requestId;
+
+    /**
      * 竞价结果详情，演示时展示给用户看。
      * M9 才会被前端真正用起来，M1 先在接口返回里带着，便于冒烟时肉眼核对。
      */
